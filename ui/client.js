@@ -44,6 +44,8 @@ window.__ModuleLoader__.load({
         loading: '读取中…',
         failed: '读不到状态',
         stale: '上次读数',
+        staleAgo: '分钟前',
+        diagColDetail: '明细',
         refresh: '刷新',
         start: '启动',
         starting: '启动中…',
@@ -300,6 +302,8 @@ window.__ModuleLoader__.load({
         loading: 'Loading…',
         failed: 'Status unavailable',
         stale: 'last reading',
+        staleAgo: 'min ago',
+        diagColDetail: 'Details',
         refresh: 'Refresh',
         start: 'Start',
         starting: 'Starting…',
@@ -716,6 +720,7 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
 .cnb2api-diag-chk-state[data-tone="warn"] { color: var(--dsw-alias-label-tertiary); }
 .cnb2api-diag-chk-detail { color: var(--dsw-alias-label-tertiary); }
 .cnb2api-accounts { display: flex; flex-direction: column; }
+.cnb2api-visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .cnb2api-diag-detail > td { background: var(--dsw-alias-bg-elevated, rgba(127,127,127,0.06)); }
 .cnb2api-toggle-row { display: inline-flex; align-items: center; gap: 8px; }
 .cnb2api-card[data-drop-over="true"] { outline: 1px dashed var(--dsw-alias-state-info-primary); outline-offset: 2px; }
@@ -953,6 +958,8 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
       let view = { phase: 'loading', data: null, error: null };
       let timer = null;
       let inFlight = null;
+      // 上一次成功读到的时刻：stale 时用它告诉用户这份数据有多旧
+      let readAt = 0;
 
       const emit = () => {
         for (const fn of subscribers) { try { fn(view); } catch { /* 单个订阅者出错不影响其它 */ } }
@@ -966,10 +973,11 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
               headers: { accept: 'application/json' },
             });
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            view = { phase: 'ready', data: await response.json(), error: null };
+            view = { phase: 'ready', data: await response.json(), error: null, at: Date.now() };
+            readAt = Date.now();
           } catch (error) {
             view = view.data
-              ? { phase: 'stale', data: view.data, error: String(error?.message || error) }
+              ? { phase: 'stale', data: view.data, error: String(error?.message || error), at: readAt }
               : { phase: 'error', data: null, error: String(error?.message || error) };
           } finally {
             inFlight = null;
@@ -1376,7 +1384,7 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
           h('thead', null, h('tr', null,
             h('th', null, t.panel.diagColAccount),
             h('th', null, t.panel.diagColResult),
-            h('th', null, ''))),
+            h('th', { className: 'cnb2api-visually-hidden' }, t.panel.diagColDetail))),
           h('tbody', null, ...rows));
       } else {
         // 默认不显示这张表（它本质是「自检结果」）；点「自检」后才出。
@@ -1420,7 +1428,15 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
             ...list.map((account) => h(AccountRow, { key: account.label, account, t, busy, onStart: start })))
           : null,
         phase === 'stale'
-          ? h('p', { className: 'cnb2api-note', 'data-tone': 'error' }, `${t.panel.failed} · ${t.panel.stale}`)
+          ? h('p', { className: 'cnb2api-note', 'data-tone': 'error' },
+            `${t.panel.failed} · ${t.panel.stale}`
+            + (() => {
+              // 旧数据照样渲染，必须说清它有多旧，否则看不出「可用 4/4」是不是几分钟前的
+              const at = Number(data?.at) || 0;
+              if (!at) return '';
+              const mins = Math.max(0, Math.round((Date.now() - at) / 60000));
+              return ` · ${mins} ${t.panel.staleAgo}`;
+            })())
           : null,
         note ? h('p', { className: 'cnb2api-note', 'data-tone': note.tone }, note.text) : null));
     }

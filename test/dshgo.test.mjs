@@ -86,3 +86,29 @@ test('清单 id 与宿主注册 id 一致且不重名（dsh-Go 要求）', async
     if (error?.code !== 'ENOENT') throw error;
   }
 });
+
+test('可用数只认显式 usable===true（字段缺失不算可用）', () => {
+  const status = { accounts: [{ label: 'a', usable: true }, { label: 'b', usable: false }, { label: 'c' }] };
+  assert.equal(panelData(status, 'zh').usableText, '1 / 3');
+  assert.equal(stripData(status, 'zh').text, '1/3 可用');
+});
+
+test('状态条不超过 24 字（超出主动截断）', () => {
+  const many = { accounts: Array.from({ length: 99 }, () => ({ usable: true })), period: { daysLeft: 31 } };
+  assert.ok(stripData(many, 'zh').text.length <= 24, '状态条应被收在 24 字内');
+  assert.ok(stripData(many, 'en').text.length <= 24);
+});
+
+test('面板网关地址优先局域网（手机看 127.0.0.1 无意义）', () => {
+  const lan = { gateway: { listening: true, baseUrl: 'http://127.0.0.1:41729/v1', lan: ['http://192.168.1.9:41729/v1'] }, accounts: [] };
+  assert.equal(panelData(lan, 'zh').gatewayText, 'http://192.168.1.9:41729/v1');
+  const loop = { gateway: { listening: true, baseUrl: 'http://127.0.0.1:41729/v1', lan: [] }, accounts: [] };
+  assert.equal(panelData(loop, 'zh').gatewayText, 'http://127.0.0.1:41729/v1');
+  const off = { gateway: { listening: false }, accounts: [] };
+  assert.equal(panelData(off, 'zh').gatewayText, '未运行');
+});
+
+test('额度为 0/缺失时回落「额度未知」而不是 0 / 0', () => {
+  const status = { accounts: [{ label: 'a', usable: false, credit: { remain: 0, total: 0, percent: null } }] };
+  assert.equal(panelData(status, 'zh').rows[0][1], '额度未知');
+});

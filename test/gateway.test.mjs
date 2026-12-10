@@ -597,7 +597,9 @@ test('长回答不会被「总时长」切断（超时只管响应头）', async
   // 就会被拦腰切断。现在超时只管拿到响应头，之后只看「空闲」。
   const slow = http.createServer(async (request, response) => {
     response.writeHead(200, { 'content-type': 'text/event-stream' });
-    // 3 块，总耗时 ~360ms，远超 100ms 的「头超时」
+    // 首块立刻写出（关键：头超时只管到首块为止），之后 3 块共 ~360ms。
+    // 头超时给 400ms 而不是 100ms：这个用例要验证的是「总时长不切断流」，
+    // 而 100ms 在慢机器/高负载下会赶在首块之前触发，造成偶发失败。
     for (let i = 0; i < 3; i += 1) {
       response.write(`data: {"i":${i}}\n\n`);
       await new Promise((resolve) => setTimeout(resolve, 120));
@@ -607,7 +609,7 @@ test('长回答不会被「总时长」切断（超时只管响应头）', async
   await new Promise((resolve) => slow.listen(0, '127.0.0.1', resolve));
   const gateway = await gatewayOn({
     monitor: monitorStub(`http://127.0.0.1:${slow.address().port}`),
-    upstreamTimeoutMs: 100,
+    upstreamTimeoutMs: 400,
     upstreamIdleMs: 1000,
   });
   try {

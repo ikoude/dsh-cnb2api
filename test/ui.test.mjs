@@ -1930,3 +1930,24 @@ test('账号可拖动排序：拖动后顺序改变并标脏', () => {
 });
 
 
+
+test('状态读取失败时保留上次数据并标出有多旧', async () => {
+  const rt = runtime();
+  const payload = { configured: true, locale: 'zh', accounts: [] };
+  let fail = false;
+  const fetchImpl = async () => {
+    if (fail) throw new Error('boom');
+    return { ok: true, json: async () => payload };
+  };
+  const { panel } = mount('dsh-cnb2api', { React: rt.React, fetchImpl });
+  const view = panel({ subject: { kind: 'bundle', pkg: { name: 'dsh-cnb2api' } } });
+  rt.render(view.type, view.props);
+  await new Promise((r) => setTimeout(r, 30));
+  fail = true;
+  const tree = flatten(rt.render(view.type, view.props), rt);
+  const refresh = collect(tree, ['button'], rt).find((b) => b.kids.join('') === '刷新');
+  refresh.props.onClick();
+  await new Promise((r) => setTimeout(r, 30));
+  const text = JSON.stringify(flatten(rt.render(view.type, view.props), rt));
+  assert.match(text, /上次读数/, 'stale 时应说明这是上次读数');
+});
