@@ -1880,7 +1880,7 @@ test('定时备份：备份组有间隔输入，保存写入间隔与口令', as
 test('连接自检：点「自检」显示各账号检查清单', async () => {
   const rt = runtime();
   const payload = { configured: true, locale: 'zh', accounts: [{ label: 'alice | acme/gw', state: 'ready', badge: 'ok', action: 'none', usable: true, credit: { total: 100, used: 10, remain: 90, frozen: 0, consumed: 10, percent: 10, exhausted: false } }] };
-  const diag = { ok: true, at: 1, accounts: [{ label: 'alice | acme/gw', repo: 'acme/gw', checks: [{ key: 'token', ok: true, detail: '有效' }, { key: 'scopes', ok: true, detail: '正常' }, { key: 'workspace', ok: 'warn', detail: '已停止' }, { key: 'credit', ok: true, detail: '766 / 1166（65.7%）' }] }] };
+  const diag = { ok: true, at: 1, accounts: [{ id: 'fp@acme/gw', label: 'alice | acme/gw', repo: 'acme/gw', checks: [{ key: 'token', ok: true, detail: '有效' }, { key: 'scopes', ok: true, detail: '正常' }, { key: 'workspace', ok: 'warn', detail: '已停止' }, { key: 'credit', ok: true, detail: '766 / 1166（65.7%）' }] }] };
   const fetchImpl = async (input) => {
     const u = new URL(typeof input === 'string' ? input : input.url, 'http://local');
     if (u.pathname === '/cnb2api/diagnose') return { ok: true, status: 200, json: async () => diag };
@@ -1952,4 +1952,41 @@ test('状态读取失败时保留上次数据并标出有多旧', async () => {
   const text = JSON.stringify(flatten(rt.render(view.type, view.props), rt));
   assert.match(text, /上次读数/, 'stale 时应说明这是上次读数');
   assert.match(text, /分钟前/, 'stale 时应带上「N 分钟前」的时间戳');
+});
+
+test('自检表格：展开态用稳定 id 作键，label 为 __proto__ 也不污染', async () => {
+  const rt = runtime();
+  const payload = { configured: true, locale: 'zh', accounts: [] };
+  const diag = {
+    ok: true, at: 1,
+    accounts: [
+      { id: 'a1', label: '__proto__', repo: 'x/y', checks: [{ key: 'token', ok: false, detail: '无效' }] },
+      { id: 'a2', label: 'b | z/w', repo: 'z/w', checks: [{ key: 'token', ok: true, detail: '有效' }] },
+    ],
+  };
+  const fetchImpl = async (input) => {
+    const u = new URL(typeof input === 'string' ? input : input.url, 'http://local');
+    if (u.pathname === '/cnb2api/diagnose') return { ok: true, status: 200, json: async () => diag };
+    return { ok: true, status: 200, json: async () => payload };
+  };
+  const { panel } = mount('dsh-cnb2api', { React: rt.React, fetchImpl });
+  const view = panel({ subject: { kind: 'bundle', pkg: { name: 'dsh-cnb2api' } } });
+  rt.render(view.type, view.props);
+  await new Promise((r) => setTimeout(r, 20));
+  const diagBtn = nodesOf(flatten(rt.render(view.type, view.props), rt), ['button']).find((b) => b.kids.join('') === '自检');
+  await diagBtn.props.onClick();
+  await new Promise((r) => setTimeout(r, 10));
+  let tree = flatten(rt.render(view.type, view.props), rt);
+  const rows = nodesOf(tree, ['tr']).filter((n) => String(n.props.className || '').includes('cnb2api-diag-row'));
+  assert.equal(rows.length, 2);
+  // 展开第一行（label='__proto__'，键用 id='a1'）
+  rows[0].props.onClick();
+  tree = flatten(rt.render(view.type, view.props), rt);
+  assert.match(JSON.stringify(tree), /令牌/, '展开后应显示明细');
+  // 再点一次收起
+  let again = nodesOf(tree, ['tr']).filter((n) => String(n.props.className || '').includes('cnb2api-diag-row'));
+  again[0].props.onClick();
+  tree = flatten(rt.render(view.type, view.props), rt);
+  const rowsAfter = nodesOf(tree, ['tr']).filter((n) => String(n.props.className || '').includes('cnb2api-diag-row'));
+  assert.equal(rowsAfter.length, 2, '收起后不再有明细行');
 });

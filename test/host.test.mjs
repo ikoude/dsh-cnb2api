@@ -430,3 +430,19 @@ test('状态接口对非回环/未知来源打码网关密钥', async () => {
     host.dispose();
   }
 });
+
+test('连接自检：每个账号带稳定 id（供界面作 key，label 可能重复或改名）', async () => {
+  globalThis.fetch = backend().impl;
+  const host = mount({ accounts: [{ token: 'nk-good', repo: 'acme/gateway' }] });
+  try {
+    const body = await call(host.route('/cnb2api/diagnose'));
+    assert.equal(body.ok, true);
+    assert.ok(Array.isArray(body.accounts) && body.accounts.length >= 1);
+    for (const acc of body.accounts) {
+      assert.equal(typeof acc.id, 'string', '账号应有字符串 id');
+      assert.ok(acc.id.length > 0, 'id 不能为空');
+    }
+  } finally {
+    host.dispose();
+  }
+});

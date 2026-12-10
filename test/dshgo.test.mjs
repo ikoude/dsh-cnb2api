@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { attachDshGo, creditText, panelData, panelView, stripData, words } from '../lib/dshgo.mjs';
+import { attachDshGo, clampStrip, creditText, panelData, panelView, stripData, words } from '../lib/dshgo.mjs';
 
 const STATUS = {
   period: { daysLeft: 21 },
@@ -135,3 +135,32 @@ test('状态词映射与列标题分开（w.states 是对象、w.stateLabel 是�
   assert.equal(tb.columns[3], '状态');
   assert.equal(panelData({ accounts: [{ label: 'a', state: 'ready', usable: true }] }, 'zh').rows[0][3], '就绪');
 });
+
+test('状态条按码点截断：超长必截断、不切代理对', () => {
+  // 1) 恰好 24 码点：原样返回
+  const exact = 'A'.repeat(24);
+  assert.equal(clampStrip(exact), exact, '等于上限不截断');
+  // 2) 25 码点：截断成 23 + 省略号（共 24）
+  const over = 'A'.repeat(25);
+  const cut = clampStrip(over);
+  assert.equal([...cut].length, 24, '截断后应为 24 码点');
+  assert.ok(cut.endsWith('…'));
+  // 3) 关键用例：22 个 BMP 字符后接 emoji（代理对）。
+  //    按**码元** slice(0,23) 会切在 emoji 高位代理上，留下孤立 \ud83d；
+  //    按**码点**截断则不会。这条能真正区分两种实现。
+  const withEmoji = `${'A'.repeat(22)}${'😀'}${'C'.repeat(5)}`;
+  const emojiCut = clampStrip(withEmoji);
+  assert.ok([...emojiCut].length <= 24, '按码点计数应 <= 24');
+  // 孤立代理（高/低位代理单独出现）即为切坏的证据
+  const broken = [...emojiCut].some((ch) => {
+    const code = ch.codePointAt(0);
+    return code >= 0xD800 && code <= 0xDFFF;
+  });
+  assert.equal(broken, false, `不能切出孤立代理字符，实际: ${JSON.stringify(emojiCut)}`);
+  assert.equal(emojiCut.includes('\uFFFD'), false, '不能切出替换字符');
+  assert.ok(emojiCut.endsWith('…'));
+  // 4) 空值安全
+  assert.equal(clampStrip(null), '');
+  assert.equal(clampStrip(''), '');
+});
+

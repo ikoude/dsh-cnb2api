@@ -1250,13 +1250,15 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
       const t = table(data?.locale);
       const [busy, setBusy] = useState(null);
       const [note, setNote] = useState(null);
-      // 面板默认展开：表格（账号/结果）要默认可见；「具体账号明细」单独折叠。
+      // 面板默认展开，首屏只有健康摘要行；「具体账号明细」默认折叠；
+      // 自检表格默认不渲染，点「自检」后才出现。
       const [open, setOpen] = useState(true);
       const [showAccounts, setShowAccounts] = useState(false);
       // 连接自检：手动触发，结果就地展示
       const [diag, setDiag] = useState({ phase: 'idle' });
       // 表格里每个账号默认折叠，点开看（自检）明细
-      const [diagOpen, setDiagOpen] = useState({});
+      // 用 Map：账号标签是不可信字符串，普通对象会被 '__proto__' 之类的键污染。
+      const [diagOpen, setDiagOpen] = useState(() => new Map());
       const runDiag = async () => {
         setDiag({ phase: 'running' });
         try {
@@ -1359,16 +1361,28 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
         const rows = [];
         for (const acc of (diag.data.accounts || [])) {
           const checks = acc.checks || [];
+          // 三态：false=失败、'warn'=警告、null/undefined=探测不了（未知，不算警告）
           const fails = checks.filter((c) => c.ok === false).length;
-          const warns = checks.filter((c) => c.ok !== true && c.ok !== false).length;
-          const text = fails > 0 ? `✗ ${fails}${warns ? ` · ⚠ ${warns}` : ''}` : warns > 0 ? `⚠ ${warns}` : '✓';
-          const tone = fails ? 'err' : warns ? 'warn' : 'ok';
-          const isOpen = !!diagOpen[acc.label];
+          const warns = checks.filter((c) => c.ok === 'warn').length;
+          const unknowns = checks.filter((c) => c.ok !== true && c.ok !== false && c.ok !== 'warn').length;
+          const text = fails > 0
+            ? `✗ ${fails}${warns ? ` · ⚠ ${warns}` : ''}${unknowns ? ` · ? ${unknowns}` : ''}`
+            : warns > 0 || unknowns > 0
+              ? `${warns ? `⚠ ${warns}` : ''}${warns && unknowns ? ' · ' : ''}${unknowns ? `? ${unknowns}` : ''}`
+              : '✓';
+          const tone = fails ? 'err' : warns ? 'warn' : unknowns ? 'warn' : 'ok';
+          // 键用后端给的稳定 id；旧宿主没有 id 时退回 label
+          const accKey = acc.id || acc.label;
+          const isOpen = diagOpen.get(accKey) === true;
           rows.push(h('tr', {
             className: 'cnb2api-diag-row',
-            key: acc.label,
+            key: accKey,
             'data-tone': tone,
-            onClick: () => setDiagOpen((prev) => ({ ...prev, [acc.label]: !prev[acc.label] })),
+            onClick: () => setDiagOpen((prev) => {
+              const next = new Map(prev);
+              if (next.get(accKey)) next.delete(accKey); else next.set(accKey, true);
+              return next;
+            }),
           },
           h('td', { className: 'cnb2api-diag-name', title: acc.repo }, acc.label),
           h('td', null, text),
@@ -2097,6 +2111,12 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
       // 已保存配置的基线：取消新增行等操作后据此重算 dirty，避免假的「未保存」
       const baselineRef = useRef(null);
       // 拖动排序：记下拖起的下标，放到目标位置后重排 rows 并标脏（保存写回配置顺序）
+      // 最新草稿快照：保存是异步的，期间用户可能继续编辑。
+      // 用 ref 取「此刻」的值，避免拿 save() 闭包里的旧 rows/general 当基线。
+      const latestRowsRef = useRef([]);
+      const latestGeneralRef = useRef(null);
+      latestRowsRef.current = rows;
+      latestGeneralRef.current = general;
       const dragIndexRef = useRef(null);
       // 鼠标拖到哪张卡上（只用于高亮落点）
       const [dragOverIndex, setDragOverIndex] = useState(null);
@@ -2144,9 +2164,11 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
       /** 取消新增行后，按「剩余草稿 vs 已保存基线」重算 dirty，避免假的「未保存」。 */
       const recomputeDirty = (nextRows) => {
         const base = baselineRef.current;
-        if (!base || !general) return;
+        // 用 ref 里的最新 general：闭包变量可能是旧的，会把「已保存」误判成「未保存」
+        const latestGeneral = latestGeneralRef.current;
+        if (!base || !latestGeneral) return;
         const sameAccounts = JSON.stringify(toAccounts(nextRows)) === JSON.stringify(base.accounts);
-        const sameGeneral = JSON.stringify(projectGeneral(general)) === JSON.stringify(base.general);
+        const sameGeneral = JSON.stringify(projectGeneral(latestGeneral)) === JSON.stringify(base.general);
         setDirty(!(sameAccounts && sameGeneral));
       };
 
@@ -2225,12 +2247,14 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
             setRows((prev) => prev.map((row) => ({ ...row, _isNew: false })));
             // 同步把基线推到刚保存的状态：否则 seed effect 若因 dirty 时序被跳过，
             // 基线会停留在保存前，「保存后再加行又取消」会误报「未保存」。
+            // 基线 = **刚推给 Host 的那份值**（用 save() 闭包里的 rows/general，
+            // 它才是真正写进去的内容）；而 dirty 用最新草稿重算，二者不能混。
             baselineRef.current = { accounts: toAccounts(rows), general: projectGeneral(general) };
             // **不能无条件置 false**：保存要往返一次 Host，期间用户可能又改了字段。
             // 这时把 dirty 清掉，那些编辑既没有「未保存」提示、也没法撤销，
             // 下一次 revision 到达还会整页覆盖掉它们。
             // 按「当前草稿 vs 刚推上去的基线」重算，只有确实一致才算已保存。
-            recomputeDirty(rows);
+            recomputeDirty(latestRowsRef.current);
             setNote({ tone: 'ok', text: t.form.saved });
 
             // 自动备份：保存成功后静默推一次；失败只提示，不影响「已保存」的结论
@@ -3260,6 +3284,23 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
      * saved; a press that does not move is a click and opens the summary. The
      * threshold exists because a plain click also fires after a tiny drag.
      */
+    /**
+     * 当前是否运行在 dsh-Go 的网页壳里。
+     *
+     * dsh-Go 注入 `window.__dshGoBridge`，岛模式地址还带 `#dsh-go-island=`。
+     * 都没有就是普通桌面 DSH（外壳 API 可用），此时不能吞掉「打开插件页」。
+     * @returns {boolean} 在 dsh-Go 内为 true。
+     */
+    function hvIsDshGo() {
+      if (typeof window === 'undefined') return false;
+      try {
+        if (window.__dshGoBridge) return true;
+        return String(window.location?.hash || '').includes('dsh-go-island=');
+      } catch {
+        return false;
+      }
+    }
+
     function Orb({ onOpen }) {
       const visibility = useOrbVisibility();
       const visible = visibility.value;
@@ -3519,7 +3560,11 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
             // dsh-Go 里没有 DSH 外壳的 pluginNavigation/openPanel，没法「打开插件页」；
             // 这时改成一句提示（App 自带「设置 → 插件」入口），不留一个点了没反应的按钮。
             // 桌面 DSH 行为不变。
-            (typeof window !== 'undefined' && window.__dshGoIsland)
+            //
+            // 判定 dsh-Go：`window.__dshGoBridge`（dsh-go-bridge 在所有 dsh-Go 页面注入）
+            // 或岛模式地址的 `#dsh-go-island=`。不用 `__dshGoIsland`：它的注入类型不稳定，
+            // 真值判断可能在桌面 DSH 上误判、把「打开插件页」按钮吞掉。
+            hvIsDshGo()
               ? h('p', { className: 'cnb2api-note cnb2api-orb-open-hint' }, t.orb.openInApp)
               : h('button', {
                 className: 'cnb2api-btn cnb2api-orb-open',
