@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.16
+
+### 修复
+
+- dsh-Go 原生界面无法显示：`composer.strip` 与 `panels` 的 `id` 共用一个命名空间，两处都叫 `cnb2api` 被判「id 重复」而整块丢弃，`composer.strip` 又因 `panel` 指向被拒的面板报「格式不对」。改为 `cnb2api-strip` / `cnb2api-status`，并与宿主注册的 id 对齐。
+- 图标 `gauge` 不在 dsh-Go 的图标表内（被换成默认图标）：改用 `chart`。
+- 插件详情页描述只有英文：`package.json.description` 改为中文优先、英文附后（App 的「设置」页读的是这个字段，`locale/*.json` 只供市场索引用）。
+
 ## 0.9.15
 
 ### 新增

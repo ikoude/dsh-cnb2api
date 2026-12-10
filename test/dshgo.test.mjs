@@ -58,6 +58,21 @@ test('桥接不存在时 attachDshGo 不注册任何东西', () => {
     strip: (id, fn) => registered.push(['strip', id, fn]),
     panel: (id, spec) => registered.push(['panel', id, spec]),
   } });
-  assert.deepEqual(registered.map((r) => `${r[0]}:${r[1]}`), ['strip:cnb2api', 'panel:cnb2api']);
+  assert.deepEqual(registered.map((r) => `${r[0]}:${r[1]}`), ['strip:cnb2api-strip', 'panel:cnb2api-status']);
   assert.equal(registered[1][2].view({}, { locale: 'zh' }).type, 'stack');
+});
+
+test('清单 id 与宿主注册 id 一致且不重名（dsh-Go 要求）', async () => {
+  const { readFileSync } = await import('node:fs');
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const strip = pkg.dshGo.contributes['composer.strip'];
+  const panels = pkg.dshGo.contributes.panels;
+  const ids = [...strip.map((s) => s.id), ...panels.map((p) => p.id)];
+  assert.equal(new Set(ids).size, ids.length, 'contribute id 不能重复（strip 与 panel 共用命名空间）');
+  for (const s of strip) assert.ok(panels.some((p) => p.id === s.panel), 'strip 指向的面板必须存在');
+
+  const src = readFileSync(new URL('../lib/dshgo.mjs', import.meta.url), 'utf8');
+  for (const id of ids) assert.ok(src.includes(`'${id}'`), `宿主应注册清单里的 id: ${id}`);
+  const ICONS = new Set(JSON.parse(readFileSync('/tmp/dshgo/sdk/plugin-kit/schema/view.schema.json', 'utf8')).$defs.icon.anyOf[0].enum);
+  for (const item of [...strip, ...panels]) assert.ok(ICONS.has(item.icon), `图标必须是 App 认识的: ${item.icon}`);
 });
