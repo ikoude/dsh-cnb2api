@@ -44,6 +44,7 @@ test('403 带 Missing scopes 抛 ScopeError，并说清后果', async () => {
     () => client.request('nk', '/workspace/list'),
     (error) => {
       assert.ok(error instanceof ScopeError);
+      assert.equal(error.status, 403, 'ScopeError 应带 403 状态');
       assert.deepEqual([...error.scopes], ['repo-cnb-trigger:r']);
       assert.match(error.message, /取不到地址/);
       return true;
@@ -199,4 +200,105 @@ test('工作区分页兼容 has_more 字段，不会只取第一页', async () =
   const rows = await client.listWorkspaces('nk', 'acme/target');
   assert.equal(rows.length, 1, '第二页的记录要能读到');
   assert.equal(rows[0].sn, 'sn-last');
+});
+
+test('listRepos 翻页：超过一页时取回全部仓库', async () => {
+  // 回归：listRepos 曾写死 page=1，仓库超过 100 个就漏。
+  const all = Array.from({ length: 250 }, (_, i) => ({ path: `acme/repo-${i}` }));
+  const { impl, seen } = fakeFetch({
+    '/user/repos': (u) => {
+      const p = Number(u.searchParams.get('page') || 1);
+      const ps = Number(u.searchParams.get('page_size') || 100);
+      return Response.json({ list: all.slice((p - 1) * ps, p * ps), total: all.length, hasMore: p * ps < all.length });
+    },
+  });
+  const client = createClient({ fetch: impl, baseUrl: 'https://api.cnb.cool' });
+  const repos = await client.listRepos('nk');
+  assert.equal(repos.length, 250, `应取回全部 250 个，实际 ${repos.length}`);
+  assert.ok(seen.filter((s) => s.path === '/user/repos').length >= 3, '应至少请求 3 页');
+});
+
+test('listWorkspaces 兼容裸数组与 data 形态，不因畸形 list 崩', async () => {
+  // 回归：`body.list || body.data || []` 对裸数组会静默返回空、对对象 list 会抛 not iterable。
+  let { impl } = fakeFetch({ '/workspace/list': () => Response.json([{ slug: 'a/b', status: 'running' }]) });
+  let client = createClient({ fetch: impl, baseUrl: 'https://api.cnb.cool' });
+  assert.equal((await client.listWorkspaces('nk')).length, 1, '裸数组应被识别');
+
+  ({ impl } = fakeFetch({ '/workspace/list': () => Response.json({ data: [{ slug: 'x/y', status: 'running' }] }) }));
+  client = createClient({ fetch: impl, baseUrl: 'https://api.cnb.cool' });
+  assert.equal((await client.listWorkspaces('nk')).length, 1, 'data 形态应被识别');
+
+  ({ impl } = fakeFetch({ '/workspace/list': () => Response.json({ list: { k: 1 } }) }));
+  client = createClient({ fetch: impl, baseUrl: 'https://api.cnb.cool' });
+  await assert.doesNotReject(() => client.listWorkspaces('nk'), '畸形 list 对象不该抛 not iterable');
+});
+
+test('scope 报文解析不跨行吞掉后续文本', async () => {
+  // 回归：捕获组里用了 \s（含换行），会把下一行也当成 scope 吞进来，
+  // 界面上就会列出根本不存在的 scope。
+  const one = parseMissingScopes('Missing required scopes: repo-cnb-trigger:r, account-engage:r');
+  assert.deepEqual(one, ['repo-cnb-trigger:r', 'account-engage:r']);
+  const multi = parseMissingScopes('Missing required scopes: repo-cnb-trigger:r\nSome other line\nmore');
+  assert.deepEqual(multi, ['repo-cnb-trigger:r'], `多行只取首行的 scope，实际：${JSON.stringify(multi)}`);
+});
+
+test('probeScopes：缺 account-engage:r 时报告缺失', async () => {
+  const { impl } = fakeFetch({
+    '/workspace/list': () => new Response('Missing required scopes: account-engage:r', { status: 403 }),
+    '/acme/-/charge/quota': () => Response.json({}),
+  });
+  const client = createClient({ fetch: impl, baseUrl: 'https://api.cnb.cool' });
+  const r = await client.probeScopes('nk', { org: 'acme' });
+  assert.ok(r.missing.includes('account-engage:r'), `实际: ${JSON.stringify(r)}`);
+});
+
+test('probeScopes：权限齐全时无缺失项，且记录已检查项', async () => {
+  const { impl } = fakeFetch({
+    '/workspace/list': () => Response.json({ list: [] }),
+    '/acme/-/charge/quota': () => Response.json({}),
+  });
+  const client = createClient({ fetch: impl, baseUrl: 'https://api.cnb.cool' });
+  const r = await client.probeScopes('nk', { org: 'acme' });
+  assert.deepEqual(r.missing, []);
+  assert.ok(r.checked.includes('account-engage:r'));
+  assert.ok(r.checked.includes('group-resource:r'));
+});
+
+test('probeScopes：网络错误不被当成缺权限（不误报）', async () => {
+  const { impl } = fakeFetch({ '/workspace/list': () => { throw new Error('fetch failed'); } });
+  const client = createClient({ fetch: impl, baseUrl: 'https://api.cnb.cool' });
+  const r = await client.probeScopes('nk');
+  assert.deepEqual(r.missing, [], '网络错误不能判成缺权限');
+});
+
+test('probeRepoScopes：有工作区时判定读日志与详情权限', async () => {
+  const { impl } = fakeFetch({
+    '/workspace/list': () => Response.json({ list: [{ slug: 'acme/gw', status: 'running', sn: 'sn1', create_time: '2026-01-01T00:00:00Z' }], hasMore: false }),
+    '/acme/gw/-/workspace/detail/sn1': () => Response.json({ webide: 'x' }),
+    '/acme/gw/-/build/runner/download/log/sn1-001': () => new Response('log line', { status: 200 }),
+  });
+  const client = createClient({ fetch: impl, baseUrl: 'https://api.cnb.cool' });
+  const r = await client.probeRepoScopes('nk', 'acme/gw');
+  assert.ok(r.checked.includes('repo-cnb-detail:r'), JSON.stringify(r));
+  assert.ok(r.checked.includes('repo-cnb-trigger:r'), JSON.stringify(r));
+  assert.deepEqual(r.missing, []);
+});
+
+test('probeRepoScopes：缺权限时报告缺失', async () => {
+  const { impl } = fakeFetch({
+    '/workspace/list': () => Response.json({ list: [{ slug: 'acme/gw', status: 'running', sn: 'sn1' }], hasMore: false }),
+    '/acme/gw/-/workspace/detail/sn1': () => new Response('Missing required scopes: repo-cnb-detail:r', { status: 403 }),
+    '/acme/gw/-/build/runner/download/log/sn1-001': () => Response.json({}),
+  });
+  const client = createClient({ fetch: impl, baseUrl: 'https://api.cnb.cool' });
+  const r = await client.probeRepoScopes('nk', 'acme/gw');
+  assert.ok(r.missing.includes('repo-cnb-detail:r'), JSON.stringify(r));
+});
+
+test('probeRepoScopes：无工作区时返回空（无法判定）', async () => {
+  const { impl } = fakeFetch({ '/workspace/list': () => Response.json({ list: [], hasMore: false }) });
+  const client = createClient({ fetch: impl, baseUrl: 'https://api.cnb.cool' });
+  const r = await client.probeRepoScopes('nk', 'acme/gw');
+  assert.deepEqual(r.checked, []);
+  assert.deepEqual(r.missing, []);
 });

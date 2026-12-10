@@ -87,3 +87,21 @@ test('宿主 TEXT 与 UI 状态文案表的键集一致（两种语言）', () =
   assert.deepEqual(uiStateKeys('zh'), Object.keys(TEXT.zh.state).sort());
   assert.deepEqual(uiStateKeys('en'), Object.keys(TEXT.en.state).sort());
 });
+
+test('market-index.json 与 package.json 保持一致（version / engines / 源类型）', async () => {
+  // 生成物容易忘刷新：索引停留在旧版本时，市场里装到的不是当前版本，
+  // 而且会继续声明已经被放宽掉的旧下界。这里让它失配就直接红。
+  const { readFileSync } = await import('node:fs');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const index = JSON.parse(readFileSync(path.join(root, 'market-index.json'), 'utf8'));
+  const entry = index?.plugins?.find((row) => row.name === pkg.name);
+  assert.ok(entry, '索引里应有本插件');
+  const latest = entry.versions?.[0];
+  assert.ok(latest, '索引里应有至少一个版本');
+  assert.equal(latest.version, pkg.version, '索引版本应跟随 package.json');
+  assert.equal(latest.engines?.dsh, pkg.engines?.dsh, '索引的 engines.dsh 应与 package.json 一致');
+  assert.ok(['npm', 'git'].includes(latest.source?.type), '源类型应是 npm 或 git');
+});

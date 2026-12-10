@@ -5,7 +5,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { availabilityOf, canServe, creditStateOf, pickBest } from '../lib/models.mjs';
+import { availabilityOf, canServe, creditStateOf, pickByRouting } from '../lib/models.mjs';
 
 /** Build a monitor-shaped object. */
 const mon = (repo, {
@@ -16,43 +16,6 @@ const mon = (repo, {
   reachable,
   broken,
   quotaCache: remain === null ? null : { ledger: { credit: { remain, ...(total === null ? {} : { total }) } } },
-});
-
-test('额度还有的账号优先于额度用尽的', () => {
-  const empty = mon('a/empty', { remain: 0 });
-  const rich = mon('b/rich', { remain: 500 });
-  assert.equal(pickBest([empty, rich]).repo, 'b/rich', '应当跳过额度为 0 的账号');
-});
-
-test('额度都没用尽时，余额多的优先', () => {
-  const some = mon('a/some', { remain: 100 });
-  const lots = mon('b/lots', { remain: 900 });
-  assert.equal(pickBest([some, lots]).repo, 'b/lots');
-});
-
-test('额度未知的排在已知之后，但仍优于用尽的', () => {
-  const unknown = mon('a/unknown', { remain: null });
-  const known = mon('b/known', { remain: 50 });
-  const empty = mon('c/empty', { remain: 0 });
-  assert.equal(pickBest([unknown, known]).repo, 'b/known', '已知余额优先于未知');
-  assert.equal(pickBest([empty, unknown]).repo, 'a/unknown', '未知仍好过用尽 —— 没查过不等于没有');
-});
-
-test('不可达的账号排在最后', () => {
-  const down = mon('a/down', { reachable: false });
-  const empty = mon('b/empty', { remain: 0 });
-  assert.equal(pickBest([down, empty]).repo, 'b/empty', '能连上但额度用尽，好过连不上');
-});
-
-test('配置有问题的账号排最后', () => {
-  const broken = mon('a/broken', { broken: true, remain: 999 });
-  const fine = mon('b/fine', { remain: 1 });
-  assert.equal(pickBest([broken, fine]).repo, 'b/fine');
-});
-
-test('空列表返回 null，不抛异常', () => {
-  assert.equal(pickBest([]), null);
-  assert.equal(pickBest(null), null);
 });
 
 test('可用性分档：tier 越小越优先', () => {
@@ -80,12 +43,12 @@ test('额度未知时不因保底线被拦', () => {
   assert.equal(canServe(mon('a', { remain: null }), 1), true);
 });
 
-test('低于保底线的账号降到最低优先级', () => {
+test('低于保底线的账号降档（tier 变大）', () => {
   const low = mon('a/low', { remain: 5.83, total: 1166 });     // 0.5%
   const ok = mon('b/ok', { remain: 100, total: 1166 });       // 8.6%
-  assert.equal(pickBest([low, ok], { floorPercent: 1 }).repo, 'b/ok');
-  // 只有它一个时，不设保底仍会选它（保底是路由策略，不是 pickBest 的硬筛）
-  assert.equal(pickBest([low], { floorPercent: 1 }).repo, 'a/low');
+  assert.ok(availabilityOf(low, 1).tier > availabilityOf(ok, 1).tier, '低于保底应降档');
+  assert.equal(availabilityOf(low, 1).tier, 1);
+  assert.equal(availabilityOf(ok, 1).tier, 0);
 });
 
 test('不可达优先于低于保底线（连不上更糟）', () => {
@@ -93,4 +56,42 @@ test('不可达优先于低于保底线（连不上更糟）', () => {
   const low = mon('b/low', { remain: 5.83, total: 1166 });
   assert.equal(availabilityOf(down, 1).tier, 2);
   assert.equal(availabilityOf(low, 1).tier, 1);
+});
+
+test('pickByRouting：order 按配置顺序取第一个可用账号', () => {
+  const a = mon('a/x', { remain: 10 });
+  const b = mon('b/y', { remain: 900 });
+  assert.equal(pickByRouting([a, b], { routing: 'order' }).monitor.repo, 'a/x');
+});
+
+test('pickByRouting：credit 默认取剩余额度最多的', () => {
+  const a = mon('a/x', { remain: 10 });
+  const b = mon('b/y', { remain: 900 });
+  assert.equal(pickByRouting([a, b], { routing: 'credit' }).monitor.repo, 'b/y');
+});
+
+test('pickByRouting：roundRobin 按账号身份轮转（账号增减不跳号）', () => {
+  const a = mon('a/x', { remain: 10 });
+  const b = mon('b/y', { remain: 20 });
+  const r1 = pickByRouting([a, b], { routing: 'roundRobin', rrLast: '' });
+  assert.equal(r1.monitor.repo, 'a/x');
+  const r2 = pickByRouting([a, b], { routing: 'roundRobin', rrLast: r1.rrLast });
+  assert.equal(r2.monitor.repo, 'b/y');
+  const r3 = pickByRouting([a, b], { routing: 'roundRobin', rrLast: r2.rrLast });
+  assert.equal(r3.monitor.repo, 'a/x');
+  // 池变短（只剩 a）时仍按身份定位到 a，而不是按旧下标错位/报错
+  const r4 = pickByRouting([a], { routing: 'roundRobin', rrLast: r2.rrLast });
+  assert.equal(r4.monitor.repo, 'a/x');
+});
+
+test('pickByRouting：没有可用账号时返回 null', () => {
+  const down = mon('a/x', { reachable: false });
+  assert.equal(pickByRouting([down], {}).monitor, null);
+});
+
+test('canServe：额度明确为 0 且保底线为 0 时也不能接活（避免每轮先吃 402）', () => {
+  assert.equal(canServe(mon('a/x', { remain: 0, total: 1166 }), 0), false);
+  assert.equal(canServe(mon('a/y', { remain: 3, total: 1166 }), 0), true);
+  // 未知余额仍放行（查不到不等于没有）
+  assert.equal(canServe(mon('a/z', { remain: null }), 0), true);
 });

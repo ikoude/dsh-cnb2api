@@ -1,11 +1,14 @@
 /**
  * dsh-cnb2api — browser half.
  *
- * Three registrations, all on the Plugins page rather than in the chat:
+ * Two registrations, all on the Plugins page rather than in the chat:
  *
- *   plugins.bundle.config    the configuration form, on the plugin's own detail page
- *   plugins.detail.section   the workspace status panel, below that page
+ *   plugins.bundle.config    the configuration form, plus the workspace status panel
+ *                            (the config slot sits above "included components")
  *   shell.overlay            the draggable floating ball (per-browser toggle)
+ *
+ * (On very old DSH without configForms, the status panel falls back to
+ * plugins.detail.section so it still shows.)
  *
  * Nothing renders in the conversation area: workspace state is something you go
  * and look at, not a permanent row under every message.
@@ -24,6 +27,8 @@ window.__ModuleLoader__.load({
     const ENTRY = 'cnb2api';
     /** How often the panel re-reads the snapshot while it is open. */
     const POLL_MS = 12000;
+    /** 权限表格中展示的 scope 顺序。 */
+    const SCOPE_ROWS = ['account-profile:r', 'account-engage:r', 'repo-cnb-trigger:r', 'repo-cnb-trigger:rw', 'repo-cnb-detail:r', 'group-resource:r'];
 
     // ---------------------------------------------------------------- text
 
@@ -57,12 +62,29 @@ window.__ModuleLoader__.load({
         onlyOne: '只有这一个账号能接住请求',
         lowCredit: '额度即将耗尽 · 请补额度',
         noneUsable: '没有账号能接住请求 · 补足额度或修好令牌',
-        gateway: '网关',
         accountsUnit: '个账号',
         usableUnit: '个可用',
+        briefMonthEnd: '距月末',
+        briefDay: '天',
+        periodReset: '重置',
+        perDay: '日均',
+        etaDays: '预计可用',
+        daysUnit: '天',
+        healthUsable: '可用',
+        healthCooling: '冷却',
+        healthExhausted: '额度用尽',
+        healthLow: '额度偏低',
+        healthBroken: '配置问题',
+        healthProblemUnit: '个需关注',
+        diagBtn: '自检',
+        diagRunning: '自检中…',
+        diagFailed: '自检失败',
+        diagChecks: { token: '令牌', scopes: '权限', repo: '仓库', workspace: '工作区', credit: '额度', gateway: '网关' },
+        diagColAccount: '账号',
+        diagColResult: '结果',
+        accountsDetail: '具体账号明细',
         gatewayBase: '基址',
         gatewayLan: '局域网',
-        gatewayKey: '访问密钥',
         gatewayCopy: '复制',
         gatewayCopied: '已复制',
         gatewayRequests: '累计请求',
@@ -91,6 +113,7 @@ window.__ModuleLoader__.load({
         intro: '每个账号是一个 CNB 用户加一个组织/仓库。先验证令牌，组织与仓库都从列表里选 —— 手填的组织名或仓库名不会报错，只会接到别的工作区去。',
         remove: '移除',
         cancelAdd: '取消',
+        dragHint: '拖动排序',
         removeConfirm: '确认移除',
         removeNote: '保存后才会删掉',
         cancel: '取消',
@@ -101,6 +124,32 @@ window.__ModuleLoader__.load({
         signedIn: '令牌可用 · 下面从列表里选组织与仓库',
         recheck: '重新验证',
         tokenRejected: '这个令牌不能用',
+        scopePermTitle: '权限',
+        scopeColStatus: '状态',
+        scopeColDesc: '说明',
+        scopeLeadBefore: '生成 CNB 访问令牌时，请勾选以下权限（缺失会导致对应功能不可用）：',
+        scopeLeadOk: '令牌权限验证结果：',
+        scopeWarnLead: '令牌权限不完整，部分功能可能受影响：',
+        scopeWarnFix: '在 CNB 头像 → 访问令牌 → 编辑 中勾选后重新验证',
+        scopeBlocked: '有账号的令牌缺少必需权限，修正后才能保存',
+        scopeVerifyFirst: '有账号的令牌尚未验证，请先点「验证并登录」',
+        scopeStatus: { ok: '已具备', missing: '缺失', unchecked: '待仓库校验', unverified: '待验证', runtime: '启动时校验' },
+        scopeName: {
+          'account-profile:r': '账号资料',
+          'account-engage:r': '列出工作区',
+          'repo-cnb-trigger:r': '读取启动日志',
+          'repo-cnb-trigger:rw': '启动工作区',
+          'repo-cnb-detail:r': '工作区详情',
+          'group-resource:r': '组织额度',
+        },
+        scopeDesc: {
+          'account-profile:r': '登录时校验令牌、显示用户名；缺失会被误报为令牌无效',
+          'account-engage:r': '列出工作区/仓库/组织；缺失则插件不可用',
+          'repo-cnb-trigger:r': '读取启动日志取网关地址；与 rw 二选一，不自动启动选它',
+          'repo-cnb-trigger:rw': '工作区停止后自动启动；与 r 二选一，需要自动启动选它（含读）',
+          'repo-cnb-detail:r': '优先从工作区详情取地址（略快，可选）',
+          'group-resource:r': '显示 AI credits 与核时（可选，缺失不显示额度）',
+        },
         org: '组织',
         orgHint: '列出令牌能访问的组织',
         pickOrg: '选择组织…',
@@ -110,6 +159,7 @@ window.__ModuleLoader__.load({
         repoHint: '列出该组织下的仓库；带「运行中」的说明已有工作区',
         pickRepo: '选择仓库…',
         noRepos: '该组织下没有仓库',
+        reposNeedReverify: '点「重新验证」加载仓库列表',
         loadingRepos: '读取仓库中…',
         running: '运行中',
 
@@ -122,9 +172,9 @@ window.__ModuleLoader__.load({
         collapseAll: '收起全部',
         expandAll: '展开全部',
         branch: '分支',
-        branchHint: '留空则用下面的全局分支',
+        branchHint: '留空用默认分支 main',
         port: '网关端口',
-        portHint: '留空则用下面的全局端口',
+        portHint: '留空用默认端口 9001',
         show: '显示',
         hide: '隐藏',
         keyCheck: '验证密钥',
@@ -147,6 +197,17 @@ window.__ModuleLoader__.load({
         general: '全局',
         groupCheck: '巡检',
         groupGateway: '网关',
+        groupRouting: '路由',
+        routing: '账号选择策略',
+        routingHint: '多账号时怎么挑一个：额度优先=剩余额度最多的先；按顺序=按上面的账号顺序；轮流=依次轮换',
+        routingCredit: '额度优先',
+        routingOrder: '按顺序',
+        routingRoundRobin: '轮流',
+        onRateLimit: '被限流时',
+        onRateLimitHint: '上游返回 429 时：换账号重试，或保持原位把 429 交回调用方退避',
+        onRateLimitSwitch: '换账号',
+        onRateLimitStay: '保持原位',
+        gatewayStatus: '当前运行状态',
         groupCredit: '余额与提示',
         groupOther: '其它',
         groupBackup: '备份与还原',
@@ -168,6 +229,10 @@ window.__ModuleLoader__.load({
         backupAuto: '保存后自动上传',
         backupAutoHint: '每次保存配置成功后自动把备份推到 WebDAV；还原仍需手动点「下载」',
         backupAutoOk: '已自动上传',
+        backupEvery: '定时备份间隔（小时）',
+        backupEveryHint: 'Host 按此间隔自动把备份推到 WebDAV（0 关闭）；需在上方设置备份口令，否则跳过',
+        backupLast: '上次自动备份：',
+        backupSaveFileFailed: '保存文件失败',
         backupWorking: '处理中…',
         backupExported: '已导出备份',
         backupImported: '已导入',
@@ -187,11 +252,11 @@ window.__ModuleLoader__.load({
         gatewayKeyHint: '客户端用它调用网关。留空会自动生成一个',
         gatewayRegenerate: '重新生成',
         lowCreditPercent: '余额警戒线（%）',
-        lowCreditPercentHint: '可用额度低于这个比例时在对话里提前提示',
-        lowCreditBad: '警戒线要在 1–100 之间',
+        lowCreditPercentHint: '可用额度低于这个比例时在对话里提前提示；0 表示不提醒',
+        lowCreditBad: '警戒线要在 0–100 之间（0 表示不提醒）',
         creditFloorPercent: '余额保底线（%）',
         creditFloorPercentHint: '可用低于此比例时停止使用该账号，防止任务中途超用；0 表示不设保底',
-        floorBad: '保底线要在 1–100 之间（0 表示不设保底）',
+        floorBad: '保底线要在 0–100 之间（0 表示不设保底）',
         belowFloor: '已停用',
         lowCreditMessage: '不足时的提示文案',
         lowCreditMessageHint: '留空则用上面那句默认文案',
@@ -251,12 +316,29 @@ window.__ModuleLoader__.load({
         onlyOne: 'Only this account can serve requests',
         lowCredit: 'Credit almost gone · top up',
         noneUsable: 'No account can serve requests · top up credit or fix the token',
-        gateway: 'Gateway',
         accountsUnit: 'accounts',
         usableUnit: 'usable',
+        briefMonthEnd: 'month-end in',
+        briefDay: 'd',
+        periodReset: '',
+        perDay: 'avg',
+        etaDays: 'eta',
+        daysUnit: 'd',
+        healthUsable: 'usable',
+        healthCooling: 'cooling',
+        healthExhausted: 'out of credit',
+        healthLow: 'low credit',
+        healthBroken: 'misconfigured',
+        healthProblemUnit: 'need attention',
+        diagBtn: 'Diagnose',
+        diagRunning: 'Checking…',
+        diagFailed: 'Diagnose failed',
+        diagChecks: { token: 'token', scopes: 'scopes', repo: 'repo', workspace: 'workspace', credit: 'credit', gateway: 'gateway' },
+        diagColAccount: 'Account',
+        diagColResult: 'Result',
+        accountsDetail: 'Account details',
         gatewayBase: 'Base URL',
         gatewayLan: 'LAN',
-        gatewayKey: 'Access key',
         gatewayCopy: 'Copy',
         gatewayCopied: 'Copied',
         gatewayRequests: 'Requests',
@@ -285,6 +367,7 @@ window.__ModuleLoader__.load({
         add: 'Add account',
         remove: 'Remove',
         cancelAdd: 'Cancel',
+        dragHint: 'Drag to reorder',
         removeConfirm: 'Confirm',
         removeNote: 'removed on save',
         cancel: 'Cancel',
@@ -295,6 +378,32 @@ window.__ModuleLoader__.load({
         signedIn: 'Token works · pick an organisation and repository below',
         recheck: 'Verify again',
         tokenRejected: 'This token cannot be used',
+        scopePermTitle: 'Permission',
+        scopeColStatus: 'Status',
+        scopeColDesc: 'Description',
+        scopeLeadBefore: 'When creating the CNB access token, enable these permissions (missing ones disable the related feature): ',
+        scopeLeadOk: 'Token permission check: ',
+        scopeWarnLead: 'Token permissions are incomplete; some features may be affected: ',
+        scopeWarnFix: 'Enable them under CNB avatar → Access tokens → Edit, then verify again',
+        scopeBlocked: 'An account token lacks a required permission; fix it before saving',
+        scopeVerifyFirst: 'An account token is not verified yet; click 「Verify」 first',
+        scopeStatus: { ok: 'Granted', missing: 'Missing', unchecked: 'Checked later', unverified: 'Unverified', runtime: 'Checked at start' },
+        scopeName: {
+          'account-profile:r': 'Account profile',
+          'account-engage:r': 'List workspaces',
+          'repo-cnb-trigger:r': 'Read startup logs',
+          'repo-cnb-trigger:rw': 'Start workspace',
+          'repo-cnb-detail:r': 'Workspace detail',
+          'group-resource:r': 'Org quota',
+        },
+        scopeDesc: {
+          'account-profile:r': 'Validate the token and show the username at login; missing it is reported as an invalid token',
+          'account-engage:r': 'List workspaces/repos/orgs; without it the plugin cannot work',
+          'repo-cnb-trigger:r': 'Read the startup log for the address; pick this OR rw (not auto-start)',
+          'repo-cnb-trigger:rw': 'Auto-start a stopped workspace; pick this OR r (needed for auto-start)',
+          'repo-cnb-detail:r': 'Prefer the detail endpoint for the address (slightly faster, optional)',
+          'group-resource:r': 'Show AI credits and core-hours (optional)',
+        },
         org: 'Organisation',
         orgHint: 'Organisations this token can reach',
         pickOrg: 'Choose an organisation…',
@@ -304,6 +413,7 @@ window.__ModuleLoader__.load({
         repoHint: 'Repositories in that organisation; “running” means it already has a workspace',
         pickRepo: 'Choose a repository…',
         noRepos: 'No repository in that organisation',
+        reposNeedReverify: 'Click “Re-verify” to load repositories',
         loadingRepos: 'Loading repositories…',
         running: 'running',
 
@@ -316,9 +426,9 @@ window.__ModuleLoader__.load({
         collapseAll: 'Collapse all',
         expandAll: 'Expand all',
         branch: 'Branch',
-        branchHint: 'Empty uses the global branch below',
+        branchHint: 'Empty uses the default branch main',
         port: 'Gateway port',
-        portHint: 'Empty uses the global port below',
+        portHint: 'Empty uses the default port 9001',
         show: 'Show',
         hide: 'Hide',
         keyCheck: 'Test key',
@@ -341,6 +451,17 @@ window.__ModuleLoader__.load({
         general: 'General',
         groupCheck: 'Monitoring',
         groupGateway: 'Gateway',
+        groupRouting: 'Routing',
+        routing: 'Account selection',
+        routingHint: 'How to pick among accounts: credit = most remaining first; order = list order; roundRobin = rotate',
+        routingCredit: 'Credit first',
+        routingOrder: 'In order',
+        routingRoundRobin: 'Round-robin',
+        onRateLimit: 'On rate limit',
+        onRateLimitHint: 'On upstream 429: switch account, or stay and return 429 to the caller to back off',
+        onRateLimitSwitch: 'Switch account',
+        onRateLimitStay: 'Stay',
+        gatewayStatus: 'Current status',
         groupCredit: 'Credit & alerts',
         groupOther: 'Other',
         groupBackup: 'Backup & restore',
@@ -362,6 +483,10 @@ window.__ModuleLoader__.load({
         backupAuto: 'Upload after save',
         backupAutoHint: 'Push a fresh backup to WebDAV whenever settings are saved; restore stays manual',
         backupAutoOk: 'Auto-uploaded',
+        backupEvery: 'Scheduled backup (hours)',
+        backupEveryHint: 'Host pushes a backup to WebDAV every N hours (0 = off); needs the passphrase above, otherwise skipped',
+        backupLast: 'Last auto backup: ',
+        backupSaveFileFailed: 'Could not save the file',
         backupWorking: 'Working…',
         backupExported: 'Backup exported',
         backupImported: 'Imported',
@@ -381,11 +506,11 @@ window.__ModuleLoader__.load({
         gatewayKeyHint: 'Clients call the gateway with it. Leave empty to generate one',
         gatewayRegenerate: 'Regenerate',
         lowCreditPercent: 'Credit alert line (%)',
-        lowCreditPercentHint: 'Warn before a conversation when available credit falls below this',
-        lowCreditBad: 'The alert line must be between 1 and 100',
+        lowCreditPercentHint: 'Warn before a conversation when available credit falls below this; 0 turns the warning off',
+        lowCreditBad: 'The alert line must be between 0 and 100 (0 turns the warning off)',
         creditFloorPercent: 'Credit floor (%)',
         creditFloorPercentHint: 'Stop using this account below this share, so a task cannot overrun; 0 disables it',
-        floorBad: 'The floor must be 1–100 (0 disables it)',
+        floorBad: 'The floor must be 0–100 (0 disables it)',
         belowFloor: 'Paused',
         lowCreditMessage: 'Warning text',
         lowCreditMessageHint: 'Leave empty to use the default sentence above',
@@ -564,6 +689,55 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
   display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; justify-content: flex-start;
   font-size: 11px; color: var(--dsw-alias-label-secondary); text-align: left;
 }
+.cnb2api-gwstatus { margin: 2px 0 12px; }
+.cnb2api-spark { display: flex; align-items: center; gap: 8px; margin-top: 6px; color: var(--dsw-alias-label-tertiary); }
+.cnb2api-spark svg { width: 120px; height: 24px; flex: none; }
+.cnb2api-spark-note { font-size: 12px; color: var(--dsw-alias-label-tertiary); }
+.cnb2api-health { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 0 8px; font-size: 12px; }
+.cnb2api-health-main { font-weight: 600; }
+.cnb2api-health-main[data-tone="warn"] { color: var(--dsw-alias-label-error); }
+.cnb2api-health-chip { padding: 0 6px; border-radius: 8px; background: var(--dsw-alias-bg-elevated, rgba(127,127,127,0.12)); color: var(--dsw-alias-label-secondary); }
+.cnb2api-diag-table { width: 100%; border-collapse: collapse; margin: 4px 0 10px; font-size: 12px; }
+.cnb2api-diag-table th, .cnb2api-diag-table td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--dsw-alias-border-secondary, rgba(127,127,127,0.18)); }
+.cnb2api-diag-table th { font-weight: 600; color: var(--dsw-alias-label-tertiary); }
+.cnb2api-diag-row { cursor: pointer; }
+.cnb2api-diag-row:hover { background: var(--dsw-alias-bg-elevated, rgba(127,127,127,0.08)); }
+.cnb2api-diag-row[data-tone="err"] .cnb2api-diag-name { color: var(--dsw-alias-label-error); }
+.cnb2api-diag-toggle { width: 20px; color: var(--dsw-alias-label-tertiary); }
+.cnb2api-diag-sub { width: 100%; border-collapse: collapse; font-size: 12px; }
+.cnb2api-diag-sub td { padding: 2px 8px; border: none; }
+.cnb2api-diag-chk-name { width: 64px; color: var(--dsw-alias-label-secondary); }
+.cnb2api-diag-chk-state[data-tone="ok"] { color: var(--dsw-alias-state-success-primary); }
+.cnb2api-diag-chk-state[data-tone="err"] { color: var(--dsw-alias-label-error); }
+.cnb2api-diag-chk-state[data-tone="warn"] { color: var(--dsw-alias-label-tertiary); }
+.cnb2api-diag-chk-detail { color: var(--dsw-alias-label-tertiary); }
+.cnb2api-accounts { display: flex; flex-direction: column; }
+.cnb2api-diag-detail > td { background: var(--dsw-alias-bg-elevated, rgba(127,127,127,0.06)); }
+.cnb2api-toggle-row { display: inline-flex; align-items: center; gap: 8px; }
+.cnb2api-drag-handle { cursor: move; color: var(--dsw-alias-label-quaternary); margin-right: 2px; user-select: none; font-size: 13px; }
+.cnb2api-accounts-toggle { white-space: nowrap; flex: none; align-self: flex-start; width: auto; margin: 6px 0; }
+.cnb2api-orb-summary { font-size: 12px; color: var(--dsw-alias-label-secondary); margin: 0 0 2px; }
+.cnb2api-scopes {
+  margin: 8px 0; border: 1px solid var(--dsw-alias-border-l3); border-radius: 6px; overflow: hidden;
+}
+.cnb2api-scope-row {
+  display: grid; grid-template-columns: minmax(0, 1.15fr) auto minmax(0, 1.7fr);
+  gap: 8px; align-items: center; padding: 6px 10px; font-size: 12px;
+}
+.cnb2api-scope-row + .cnb2api-scope-row { border-top: 1px solid var(--dsw-alias-border-l3); }
+.cnb2api-scope-head { font-size: 11px; color: var(--dsw-alias-label-quaternary); background: var(--dsw-alias-bg-layer-2); }
+.cnb2api-scope-name { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px; color: var(--dsw-alias-label-primary); }
+.cnb2api-scope-name code {
+  font-family: var(--dsw-alias-font-mono, ui-monospace, monospace); font-size: 11px; color: var(--dsw-alias-label-tertiary);
+}
+.cnb2api-scope-status { white-space: nowrap; font-size: 11px; }
+.cnb2api-scope-status[data-status="ok"] { color: var(--dsw-alias-state-success-primary); }
+.cnb2api-scope-status[data-status="missing"] { color: var(--dsw-alias-label-error); }
+.cnb2api-scope-status[data-status="unchecked"] { color: var(--dsw-alias-label-quaternary); }
+.cnb2api-scope-status[data-status="unverified"] { color: var(--dsw-alias-label-tertiary); }
+.cnb2api-scope-status[data-status="runtime"] { color: var(--dsw-alias-label-quaternary); }
+.cnb2api-scope-desc { color: var(--dsw-alias-label-secondary); }
+
 .cnb2api-switch {
   flex: none; appearance: none; width: 34px; height: 20px; border-radius: 10px;
   background: var(--dsw-alias-border-l3); position: relative; cursor: pointer;
@@ -889,11 +1063,7 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
               h('span', { className: 'cnb2api-meter-label' }, label),
               h('span', { className: 'cnb2api-meter-none' }, ledger.unavailable)));
         }
-        const show = (value) => {
-          if (value === null || value === undefined) return '—';
-          const rounded = Math.round(Number(value) * 10) / 10;
-          return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
-        };
+        const show = (value) => (value === null || value === undefined ? '—' : formatNum(value));
         const total = Number(ledger.total) || 0;
         const used = Number(ledger.used) || 0;
         // 与 total/used 一样先强转：宿主若把百分比传成字符串，
@@ -928,7 +1098,26 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
               + (ledger.frozen > 0 ? ` · ${t.panel.frozen} ${show(ledger.frozen)}` : '')),
             // 不再显示「天才程序员专属特权 +666」：赠送已计入 total，
             // 进度条和「可用」都包含它，再单独列一行只会让人算不清楚。
-            null));
+            null),
+          // 用量趋势：多账号面板里给一条小折线 + 日均/预计可用天数
+          compact ? null : (Array.isArray(ledger.series) && ledger.series.length >= 2
+            ? h('div', { className: 'cnb2api-spark' },
+              h('svg', { viewBox: '0 0 120 24', preserveAspectRatio: 'none', 'aria-hidden': 'true', focusable: 'false' },
+                h('polyline', {
+                  points: ledger.series.map((s, i) => {
+                    const x = (i / (ledger.series.length - 1)) * 120;
+                    const p = Math.max(0, Math.min(100, Number(s.p) || 0));
+                    return `${x.toFixed(1)},${(24 - (p / 100) * 24).toFixed(1)}`;
+                  }).join(' '),
+                  fill: 'none',
+                  stroke: 'currentColor',
+                  'stroke-width': '1.5',
+                })),
+              (Number.isFinite(ledger.perDay) && Number.isFinite(ledger.etaDays))
+                ? h('span', { className: 'cnb2api-spark-note' },
+                  `${t.panel.perDay} ${formatNum(ledger.perDay)} ${unit} · ${t.panel.etaDays} ${formatNum(ledger.etaDays)} ${t.panel.daysUnit}`)
+                : null)
+            : null));
       };
 
       // remainingMs 缺失时不能拿 undefined 去算，否则 NaN 会让冷却徽标永不显示
@@ -1045,10 +1234,24 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
       const t = table(data?.locale);
       const [busy, setBusy] = useState(null);
       const [note, setNote] = useState(null);
-      const [showGatewayKey, setShowGatewayKey] = useState(false);
-      // 状态面板可折叠：默认收成一行摘要（账号/可用/网关），需要细节时再展开。
-      // 设置页信息量大，默认全展开会把下面的配置推到很远处。
-      const [open, setOpen] = useState(false);
+      // 面板默认展开：表格（账号/结果）要默认可见；「具体账号明细」单独折叠。
+      const [open, setOpen] = useState(true);
+      const [showAccounts, setShowAccounts] = useState(false);
+      // 连接自检：手动触发，结果就地展示
+      const [diag, setDiag] = useState({ phase: 'idle' });
+      // 表格里每个账号默认折叠，点开看（自检）明细
+      const [diagOpen, setDiagOpen] = useState({});
+      const runDiag = async () => {
+        setDiag({ phase: 'running' });
+        try {
+          const res = await fetch('/cnb2api/diagnose', { headers: { accept: 'application/json' } });
+          const body = await res.json().catch(() => null);
+          if (!res.ok || !body || body.ok === false) throw new Error(body?.reason || `HTTP ${res.status}`);
+          setDiag({ phase: 'ready', data: body });
+        } catch (err) {
+          setDiag({ phase: 'error', error: err?.message || String(err) });
+        }
+      };
 
       const start = async (label) => {
         setBusy(label);
@@ -1076,32 +1279,43 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
         }
       };
 
-      /** 收起时的一行摘要：几个账号、几个可用、网关在哪。 */
+      /** 账号健康汇总：可用/冷却/额度用尽/偏低/配置问题。 */
+      const healthOf = (list) => {
+        const total = list.length;
+        const usable = list.filter((a) => a.usable !== false).length;
+        const cooling = list.filter((a) => a.cooling && Number(a.cooling.remainingMs) > 0).length;
+        const low = list.filter((a) => a.belowFloor || a.lowCredit).length;
+        const exhausted = list.filter((a) => a.state === 'noCredit' || (a.credit && a.credit.exhausted)).length;
+        const broken = list.filter((a) => a.state === 'misconfigured').length;
+        return { total, usable, cooling, low, exhausted, broken, problem: total - usable };
+      };
+      /** 收起时的一行摘要：账号数、可用数、（需关注数）距月末。 */
       const brief = () => {
         if (!data) return t.panel.loading;
         const list = data.accounts || [];
-        const usable = list.filter((a) => a.usable !== false && !a.belowFloor).length;
-        const gw = data.gateway || {};
-        const where = gw.baseUrl || '';
-        return `${list.length} ${t.panel.accountsUnit} · ${usable} ${t.panel.usableUnit}`
-          + (where ? ` · ${where}` : '');
+        const h = healthOf(list);
+        const left = data.period && data.period.daysLeft != null
+          ? ` · ${t.panel.briefMonthEnd} ${data.period.daysLeft} ${t.panel.briefDay}` : '';
+        const warn = h.problem > 0 ? ` · ⚠ ${h.problem} ${t.panel.healthProblemUnit}` : '';
+        return `${list.length} ${t.panel.accountsUnit} · ${h.usable} ${t.panel.usableUnit}${warn}${left}`;
       };
-      // 加载/错误/未配置/网关未监听都必须把话说完，不能被收起
-      const forcedOpen = phase !== 'ready' || !data?.configured || data?.gateway?.listening === false;
+      // 加载/错误/未配置必须把话说完，不能被收起
+      const forcedOpen = phase !== 'ready' || !data?.configured;
       const expanded = open || forcedOpen;
       const chrome = (children) => h('section', { className: 'cnb2api cnb2api-sec' },
         h('div', { className: 'cnb2api-head' },
           h('button', {
             type: 'button',
             className: 'cnb2api-btn cnb2api-btn-icon',
-            // 强制展开（加载/错误/未配置/网关未监听）时禁用按钮，glyph 与 aria 跟随实际展开态，
-            // 否则会出现「箭头显示已收起、内容却还展开」的矛盾
+            // 强制展开（加载/错误/未配置）时禁用按钮，glyph 与 aria 跟随实际展开态
             title: expanded ? t.form.collapse : t.form.expand,
             'aria-expanded': expanded ? 'true' : 'false',
             disabled: forcedOpen,
             onClick: () => setOpen((prev) => !prev),
           }, expanded ? '▾' : '▸'),
           h('h3', { className: 'cnb2api-title' }, t.panel.title),
+          h('button', { className: 'cnb2api-btn', onClick: runDiag, disabled: diag.phase === 'running' },
+            diag.phase === 'running' ? t.panel.diagRunning : t.panel.diagBtn),
           h('button', { className: 'cnb2api-btn', onClick: reload }, t.panel.refresh)),
         expanded
           ? children
@@ -1121,64 +1335,84 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
         : usableCount === 1 && list.length > 1
           ? t.panel.onlyOne
           : null;
+      const diagReady = diag.phase === 'ready' && diag.data;
+      const glyphOf = (ok) => (ok === true ? '✓' : ok === false ? '✗' : '⚠');
+      const toneOf = (ok) => (ok === true ? 'ok' : ok === false ? 'err' : 'warn');
+      let diagTable;
+      if (diagReady) {
+        const rows = [];
+        for (const acc of (diag.data.accounts || [])) {
+          const checks = acc.checks || [];
+          const fails = checks.filter((c) => c.ok === false).length;
+          const warns = checks.filter((c) => c.ok !== true && c.ok !== false).length;
+          const text = fails > 0 ? `✗ ${fails}${warns ? ` · ⚠ ${warns}` : ''}` : warns > 0 ? `⚠ ${warns}` : '✓';
+          const tone = fails ? 'err' : warns ? 'warn' : 'ok';
+          const isOpen = !!diagOpen[acc.label];
+          rows.push(h('tr', {
+            className: 'cnb2api-diag-row',
+            key: acc.label,
+            'data-tone': tone,
+            onClick: () => setDiagOpen((prev) => ({ ...prev, [acc.label]: !prev[acc.label] })),
+          },
+          h('td', { className: 'cnb2api-diag-name', title: acc.repo }, acc.label),
+          h('td', null, text),
+          h('td', { className: 'cnb2api-diag-toggle' }, isOpen ? '▾' : '▸')));
+          if (isOpen) {
+            rows.push(h('tr', { className: 'cnb2api-diag-detail', key: `${acc.label}-d` },
+              h('td', { colSpan: 3 },
+                h('table', { className: 'cnb2api-diag-sub' },
+                  h('tbody', null, ...checks.map((c) => h('tr', { key: c.key },
+                    h('td', { className: 'cnb2api-diag-chk-name' }, (t.panel.diagChecks && t.panel.diagChecks[c.key]) || c.key),
+                    h('td', { className: 'cnb2api-diag-chk-state', 'data-tone': toneOf(c.ok) }, glyphOf(c.ok)),
+                    h('td', { className: 'cnb2api-diag-chk-detail' }, c.detail || ''))))))));
+          }
+        }
+        diagTable = h('table', { className: 'cnb2api-diag-table' },
+          h('thead', null, h('tr', null,
+            h('th', null, t.panel.diagColAccount),
+            h('th', null, t.panel.diagColResult),
+            h('th', null, ''))),
+          h('tbody', null, ...rows));
+      } else {
+        // 默认不显示这张表（它本质是「自检结果」）；点「自检」后才出。
+        diagTable = null;
+      }
 
       return chrome(h(Fragment, null,
+        (() => {
+          const h0 = healthOf(list);
+          const chip = (text, title) => h('span', { className: 'cnb2api-health-chip', title }, text);
+          const dl = data.period && data.period.daysLeft != null ? data.period.daysLeft : null;
+          const resetDate = data.period ? String(data.period.resetAt || '').slice(5, 10) : '';
+          return h('p', { className: 'cnb2api-health' },
+            h('span', { className: 'cnb2api-health-main', 'data-tone': h0.problem > 0 ? 'warn' : undefined },
+              `${t.panel.healthUsable} ${h0.usable} / ${h0.total}`),
+            h0.cooling > 0 ? chip(`${t.panel.healthCooling} ${h0.cooling}`) : null,
+            h0.exhausted > 0 ? chip(`${t.panel.healthExhausted} ${h0.exhausted}`) : null,
+            h0.low > 0 ? chip(`${t.panel.healthLow} ${h0.low}`) : null,
+            h0.broken > 0 ? chip(`${t.panel.healthBroken} ${h0.broken}`) : null,
+            dl != null ? chip(`${t.panel.briefMonthEnd} ${dl} ${t.panel.briefDay}（${resetDate} ${t.panel.periodReset}）`) : null);
+        })(),
+        diag.phase === 'error'
+          ? h('p', { className: 'cnb2api-note', 'data-tone': 'error' }, `${t.panel.diagFailed} · ${diag.error || ''}`)
+          : null,
+        diag.phase === 'running' ? h('p', { className: 'cnb2api-note' }, t.panel.diagRunning) : null,
         summary
           ? h('p', {
             className: 'cnb2api-note',
             'data-tone': usableCount === 0 ? 'error' : undefined,
           }, `${summary} · ${usableCount} / ${list.length}`)
           : null,
-        list.map((account) => h(AccountRow, {
-          key: account.label,
-          account,
-          t,
-          busy,
-          onStart: start,
-        })),
-        data.gateway
-          ? h('div', { className: 'cnb2api-sec' },
-            h('div', { className: 'cnb2api-head' },
-              h('h3', { className: 'cnb2api-title' }, t.panel.gateway)),
-            !data.gateway.listening
-              ? h('p', { className: 'cnb2api-note', 'data-tone': 'error' }, t.panel.gatewayDown)
-              : h(Fragment, null,
-                h('div', { className: 'cnb2api-gwrow' },
-                  h('span', { className: 'cnb2api-gwlabel' }, t.panel.gatewayBase),
-                  h('code', { className: 'cnb2api-code' }, data.gateway.baseUrl || ''),
-                  h(CopyButton, { text: data.gateway.baseUrl || '', t })),
-                // 局域网地址由宿主 gateway.lan 给出；监听 127.0.0.1 时列表为空不显示
-                // gateway.lan 已经是拼好的完整基址（http://<ip>:<port>/v1），直接显示
-                ...(data.gateway.lanOnly && (data.gateway.lan || []).length > 0
-                  ? data.gateway.lan.map((url, at) => h('div', {
-                    className: 'cnb2api-gwrow', key: `lan-${at}`,
-                  },
-                    h('span', { className: 'cnb2api-gwlabel' }, t.panel.gatewayLan),
-                    h('code', { className: 'cnb2api-code' }, url),
-                    h(CopyButton, { text: url, t })))
-                  : []),
-                h('div', { className: 'cnb2api-gwrow' },
-                  h('span', { className: 'cnb2api-gwlabel' }, t.panel.gatewayKey),
-                  h('code', { className: 'cnb2api-code' },
-                    showGatewayKey ? (data.gateway.key || '') : '••••••••••••'),
-                  h('button', {
-                    type: 'button',
-                    className: 'cnb2api-btn',
-                    'data-v': 'outline',
-                    onClick: () => setShowGatewayKey((prev) => !prev),
-                  }, showGatewayKey ? t.form.hide : t.form.show),
-                  h(CopyButton, { text: data.gateway.key || '', t })),
-                h('p', {
-                  className: 'cnb2api-note',
-                  'data-tone': data.published?.state === 'published' ? 'ok'
-                    : data.published?.state === 'failed' ? 'error' : undefined,
-                }, data.published?.state === 'published'
-                  ? `${t.panel.gatewayPublishOn} · ${data.published.route || ''}`.trim()
-                  : data.published?.state === 'failed'
-                    ? `${t.panel.gatewayPublishFailed} · ${data.published.reason || ''}`
-                    : t.panel.gatewayPublishOff),
-                h('p', { className: 'cnb2api-hint' },
-                  `${t.panel.gatewayRequests} ${data.gateway.requests || 0}`)))
+        diagTable,
+        h('button', {
+          type: 'button',
+          className: 'cnb2api-btn cnb2api-btn-icon cnb2api-accounts-toggle',
+          'aria-expanded': showAccounts ? 'true' : 'false',
+          onClick: () => setShowAccounts((prev) => !prev),
+        }, `${showAccounts ? '▾' : '▸'} ${t.panel.accountsDetail}`),
+        showAccounts
+          ? h('div', { className: 'cnb2api-accounts' },
+            ...list.map((account) => h(AccountRow, { key: account.label, account, t, busy, onStart: start })))
           : null,
         phase === 'stale'
           ? h('p', { className: 'cnb2api-note', 'data-tone': 'error' }, `${t.panel.failed} · ${t.panel.stale}`)
@@ -1187,6 +1421,7 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
     }
 
     // ---------------------------------------------------------------- form
+
 
     /**
      * Number for display: one decimal at most, thousands grouped.
@@ -1248,7 +1483,7 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
         const repo = row.repo.trim().toLowerCase();
         return {
           token: !row.token.trim(),
-          repoEmpty: !repo,
+          repoEmpty: !repo || !repo.includes('/'),
           repoDup: !!repo && (counts.get(repo) || 0) > 1,
           proxyKey: !row.proxyKey.trim(),
         };
@@ -1269,24 +1504,43 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
       });
     }
 
+    /**
+     * 取数值，0 与负数都算有效值，只对「缺失 / 非数字」兜底。
+     *
+     * 不能用 `Number(x) || fallback`：那样合法的 0（保底线 0 = 不设保底、
+     * 端口 0 = 内核分配）会被悄悄改成默认值，用户存一次配置就丢了设置。
+     * @param {unknown} value - 原始值。
+     * @param {number} fallback - 缺失时的兜底。
+     * @returns {number} 数值。
+     */
+    function numOr(value, fallback) {
+      if (value === null || value === undefined || value === '') return fallback;
+      const num = Number(value);
+      return Number.isFinite(num) ? num : fallback;
+    }
+
     /** 由配置值构造表单里的 general 状态（字符串化，便于输入框绑定）。 */
     function generalFromValue(value = {}) {
       return {
-        checkSeconds: String(Number(value.checkSeconds) || 120),
+        checkSeconds: String(numOr(value.checkSeconds, 120)),
         autoStart: value.autoStart !== false,
         locale: String(value.locale || 'auto'),
         gatewayHost: String(value.gatewayHost || '0.0.0.0'),
-        gatewayPort: String(Number(value.gatewayPort) || 41729),
+        gatewayPort: String(numOr(value.gatewayPort, 41729)),
         gatewayKey: String(value.gatewayKey || ''),
         autoPublish: value.autoPublish !== false,
-        lowCreditPercent: String(Number(value.lowCreditPercent) || 5),
+        lowCreditPercent: String(numOr(value.lowCreditPercent, 5)),
         lowCreditMessage: String(value.lowCreditMessage || ''),
-        models: String(value.models || 'deepseek-v4.1-flash'),
-        creditFloorPercent: String(value.creditFloorPercent == null ? 1 : Number(value.creditFloorPercent)),
+        models: value.models == null ? 'deepseek-v4.1-flash' : String(value.models),
+        creditFloorPercent: String(numOr(value.creditFloorPercent, 1)),
+        routing: String(value.routing || 'credit'),
+        onRateLimit: String(value.onRateLimit || 'switch'),
         webdavUrl: String(value.webdavUrl || ''),
         webdavUser: String(value.webdavUser || ''),
         webdavPassword: String(value.webdavPassword || ''),
         autoBackup: value.autoBackup === true,
+        autoBackupEveryHours: String(numOr(value.autoBackupEveryHours, 0)),
+        backupPassword: String(value.backupPassword || ''),
       };
     }
 
@@ -1294,21 +1548,25 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
     function projectGeneral(g) {
       if (!g) return null;
       return {
-        checkSeconds: Number(g.checkSeconds) || 120,
+        checkSeconds: numOr(g.checkSeconds, 120),
         autoStart: g.autoStart !== false,
         locale: g.locale || 'auto',
         gatewayHost: g.gatewayHost || '0.0.0.0',
-        gatewayPort: Number(g.gatewayPort) || 41729,
+        gatewayPort: numOr(g.gatewayPort, 41729),
         gatewayKey: String(g.gatewayKey || ''),
         autoPublish: g.autoPublish !== false,
-        lowCreditPercent: Number(g.lowCreditPercent) || 5,
+        lowCreditPercent: numOr(g.lowCreditPercent, 5),
         lowCreditMessage: String(g.lowCreditMessage || ''),
-        models: String(g.models || '').trim(),
-        creditFloorPercent: Number(g.creditFloorPercent) || 0,
+        models: (g.models == null ? 'deepseek-v4.1-flash' : String(g.models)).trim(),
+        creditFloorPercent: numOr(g.creditFloorPercent, 1),
+        routing: String(g.routing || 'credit'),
+        onRateLimit: String(g.onRateLimit || 'switch'),
         webdavUrl: String(g.webdavUrl || '').trim(),
         webdavUser: String(g.webdavUser || '').trim(),
         webdavPassword: String(g.webdavPassword || ''),
         autoBackup: g.autoBackup === true,
+        autoBackupEveryHours: numOr(g.autoBackupEveryHours, 0),
+        backupPassword: String(g.backupPassword || ''),
       };
     }
 
@@ -1319,7 +1577,11 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
         headers: { 'content-type': 'application/json', accept: 'application/json' },
         body: JSON.stringify(payload),
       });
-      const body = await response.json().catch(() => ({}));
+      // 归一成对象：`response.json()` 遇到字面量 `null` 会**成功**返回 null
+      // （`.catch` 不触发），而调用方到处写 `body.reason`，那里就会抛
+      // TypeError 并把真正的失败原因盖掉。反向代理回 null 体是常见情况。
+      const parsed = await response.json().catch(() => null);
+      const body = parsed && typeof parsed === 'object' ? parsed : {};
       return { ok: response.ok && body.ok !== false, status: response.status, body };
     }
 
@@ -1351,49 +1613,105 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
      * does not fail loudly — it silently attaches to whatever matches — so both
      * are chosen from live lists instead of typed.
      */
-    function AccountCard({ index, row, problem, t, disabled, onChange, onRemove, onCancel, collapsed, onToggleCollapse }) {
+    function AccountCard({ index, row, problem, t, disabled, onChange, onRemove, onCancel, onToggleCollapse, collapsed, onPermChange, onVerifiedChange, draggable, onDragStart, onDragOver, onDrop, onDragEnd }) {
       const id = (suffix) => `cnb2api-${index}-${suffix}`;
       const [more, setMore] = useState(false);
       const [confirming, setConfirming] = useState(false);
       // Login progress: idle → checking → ready (or failed with a message).
       const [auth, setAuth] = useState({ phase: row.repo ? 'ready' : 'idle', message: null, username: null });
       const [orgs, setOrgs] = useState([]);
+      const [permissions, setPermissions] = useState(null);
+      const permissionsRef = useRef(null);
+      permissionsRef.current = permissions;
       const [repos, setRepos] = useState([]);
       const [busy, setBusy] = useState(null);
       const [showKey, setShowKey] = useState(false);
       // PROXY_KEY 的验证结果：密钥填错在别处不会暴露，只能靠"问一次网关"
       const [keyCheck, setKeyCheck] = useState({ phase: 'idle', message: null });
 
+      // 请求序号：连着改令牌再点两次「验证」时会有两个请求在飞，先发的后到。
+      // 没有它的话，旧请求会把新令牌的结论覆盖掉 —— 界面显示旧用户名，
+      // 用户以为换好了，保存下去的是错的令牌。
+      const loginSeq = useRef(0);
+      const reposSeq = useRef(0);
+
       // Any edit withdraws the pending removal.
-      useEffect(() => { setConfirming(false); }, [row.token, row.repo, row.proxyKey]);
+      // 依赖必须覆盖全部可编辑字段：漏掉 branch/port 时，改完这两项
+      // 「确认移除」仍停在那里，用户以为改动已撤回，下一次误点就删了账号。
+      useEffect(() => { setConfirming(false); }, [row.token, row.repo, row.proxyKey, row.branch, row.port]);
 
       const org = String(row.repo || '').split('/')[0] || '';
 
+      /**
+       * 选定仓库后校验该仓库的两条只读权限（读日志、工作区详情）。
+       * 无工作区时探测返回空，保持「待仓库校验」；有工作区则更新为已具备/缺失。
+       */
+      const REPO_SCOPES = ['repo-cnb-trigger:r', 'repo-cnb-detail:r'];
+      const repoScopeSeq = useRef(0);
+      const probeRepoPermission = async (repo) => {
+        if (!repo) return;
+        const seq = (repoScopeSeq.current += 1);
+        try {
+          const { ok, body } = await postJson('/cnb2api/login/repo-scopes', { token: row.token.trim(), repo });
+          // 快速连选两个仓库时，丢弃过期响应，避免旧结论覆盖新仓库
+          if (seq !== repoScopeSeq.current) return;
+          if (!ok) return;
+          const c = Array.isArray(body.checked) ? body.checked : [];
+          const m = Array.isArray(body.missing) ? body.missing : [];
+          const base = permissionsRef.current || { checked: [], missing: [] };
+          const cs = new Set((Array.isArray(base.checked) ? base.checked : []).filter((x) => !REPO_SCOPES.includes(x)));
+          const ms = new Set((Array.isArray(base.missing) ? base.missing : []).filter((x) => !REPO_SCOPES.includes(x)));
+          for (const x of c) { cs.add(x); ms.delete(x); }
+          for (const x of m) { ms.add(x); cs.delete(x); }
+          const next = { checked: [...cs], missing: [...ms] };
+          setPermissions(next);
+          onPermChange(next.missing);
+        } catch { /* 探测失败不影响选用 */ }
+      };
+
       /** Step 1: prove the token, then load the organisations it can reach. */
       const signIn = async () => {
+        const seq = (loginSeq.current += 1);
+        const token = row.token.trim();
         setBusy('token');
         setAuth({ phase: 'checking', message: null, username: null });
         try {
-          const { ok, body } = await postJson('/cnb2api/login/token', { token: row.token.trim() });
+          const { ok, body } = await postJson('/cnb2api/login/token', { token });
+          // 不是最后一次发起就丢弃：中途换了令牌或又点了一次，这次的结果已经过期
+          if (seq !== loginSeq.current) return;
           if (!ok) {
             setAuth({ phase: 'failed', message: body.reason || t.form.tokenRejected, username: null });
             setOrgs([]);
             setRepos([]);
+            setPermissions(null);
+            onPermChange([]);
+            onVerifiedChange(false);
             return;
           }
           setAuth({ phase: 'ready', message: null, username: body.username });
           setOrgs(normalizeOrgs(body));
+          // 验证通过不代表权限齐全：后台会探测关键权限，缺失时在这里提示。
+          const perm = body.permissions && typeof body.permissions === 'object' ? body.permissions : null;
+          setPermissions(perm);
+          onPermChange(Array.isArray(perm?.missing) ? perm.missing : []);
+          onVerifiedChange(true);
           // A repo already saved is kept; its org list just needs to include it.
           if (row.repo) await loadRepos(org);
         } catch (error) {
+          if (seq !== loginSeq.current) return;
           setAuth({ phase: 'failed', message: String(error?.message || error), username: null });
+          setPermissions(null);
+          onPermChange([]);
+          onVerifiedChange(false);
         } finally {
-          setBusy(null);
+          // 只有最后一次发起才清 busy，否则旧请求回来会把新请求的进行中状态抹掉
+          if (seq === loginSeq.current) setBusy(null);
         }
       };
 
       /** Step 3: repositories of the chosen organisation. */
       const loadRepos = async (group) => {
+        const seq = (reposSeq.current += 1);
         if (!group) {
           setRepos([]);
           return;
@@ -1401,11 +1719,14 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
         setBusy('repos');
         try {
           const { ok, body } = await postJson('/cnb2api/login/repos', { token: row.token.trim(), org: group });
+          // 切组织后旧请求晚到会覆盖新列表：选出来的仓库其实属于上一个组织
+          if (seq !== reposSeq.current) return;
           setRepos(ok ? (body.repos || []) : []);
         } catch {
+          if (seq !== reposSeq.current) return;
           setRepos([]);
         } finally {
-          setBusy(null);
+          if (seq === reposSeq.current) setBusy(null);
         }
       };
 
@@ -1421,8 +1742,13 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
         className: 'cnb2api-card',
         // 折叠靠 CSS 隐藏除卡片头以外的子元素：不用重排整段 body 的结构
         'data-collapsed': collapsed ? 'true' : undefined,
+        onDragStart,
+        onDragOver,
+        onDrop,
+        onDragEnd,
       },
         h('div', { className: 'cnb2api-cardhead' },
+          draggable ? h('span', { className: 'cnb2api-drag-handle', title: t.form.dragHint, 'aria-hidden': 'true', draggable: 'true' }, '⠿') : null,
           h('button', {
             type: 'button',
             className: 'cnb2api-btn cnb2api-btn-icon cnb2api-chevron',
@@ -1484,6 +1810,10 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
                 setAuth({ phase: 'idle', message: null, username: null });
                 setOrgs([]);
                 setRepos([]);
+                setPermissions(null);
+                onPermChange([]);
+                onVerifiedChange(false);
+                setKeyCheck({ phase: 'idle', message: null });
               },
             }),
             h('button', {
@@ -1505,6 +1835,38 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
                 ? t.form.signedIn
                 : t.form.tokenHint)),
 
+        // 权限表：**始终显示**，作为「生成令牌时要勾哪些」的引导 —— 用户照着去
+        // 生成令牌；验证后再把每项状态更新为 已具备/缺失/待仓库校验。
+        h('div', { className: 'cnb2api-scopes' },
+          h('p', {
+            className: 'cnb2api-note',
+            'data-tone': permissions && permissions.missing && permissions.missing.length > 0 ? 'warn' : undefined,
+          },
+          permissions == null
+            ? t.form.scopeLeadBefore
+            : ((Array.isArray(permissions.missing) && permissions.missing.length > 0) ? t.form.scopeWarnLead : t.form.scopeLeadOk)),
+          h('div', { className: 'cnb2api-scope-row cnb2api-scope-head' },
+            h('span', null, t.form.scopePermTitle),
+            h('span', null, t.form.scopeColStatus),
+            h('span', null, t.form.scopeColDesc)),
+          SCOPE_ROWS.map((sid) => {
+            const miss = Array.isArray(permissions?.missing) ? permissions.missing : [];
+            const ok = Array.isArray(permissions?.checked) ? permissions.checked : [];
+            const status = permissions == null ? 'unverified'
+              : miss.includes(sid) ? 'missing'
+                : ok.includes(sid) ? 'ok'
+                  : sid === 'repo-cnb-trigger:rw' ? 'runtime' : 'unchecked';
+            return h('div', { className: 'cnb2api-scope-row', key: sid },
+              h('span', { className: 'cnb2api-scope-name' },
+                h('span', null, t.form.scopeName[sid]),
+                h('code', null, sid)),
+              h('span', { className: 'cnb2api-scope-status', 'data-status': status }, t.form.scopeStatus[status]),
+              h('span', { className: 'cnb2api-scope-desc' }, t.form.scopeDesc[sid]));
+          }),
+          permissions && Array.isArray(permissions.missing) && permissions.missing.length > 0
+            ? h('p', { className: 'cnb2api-hint' }, t.form.scopeWarnFix)
+            : null),
+
         // ---- step 2: organisation ----
         signedIn
           ? h(Select, {
@@ -1523,6 +1885,16 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
               // 换组织就清掉仓库：旧仓库不属于新组织
               onChange({ repo: value });
               loadRepos(value);
+              setKeyCheck({ phase: 'idle', message: null });
+              // 换组织后旧的仓库级权限结论不再可信：先清掉，等选新仓库再探
+              const base = permissionsRef.current;
+              if (base) {
+                const cs = (Array.isArray(base.checked) ? base.checked : []).filter((x) => !REPO_SCOPES.includes(x));
+                const ms = (Array.isArray(base.missing) ? base.missing : []).filter((x) => !REPO_SCOPES.includes(x));
+                const next = { checked: cs, missing: ms };
+                setPermissions(next);
+                onPermChange(next.missing);
+              }
             },
           })
           : null,
@@ -1537,18 +1909,23 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
               : busy === 'repos'
                 ? t.form.loadingRepos
                 : repos.length === 0
-                  ? t.form.noRepos
+                  ? (row.repo ? t.form.reposNeedReverify : t.form.noRepos)
                   : t.form.repoHint,
             bad: problem.repoEmpty || problem.repoDup,
             value: row.repo,
             empty: t.form.noRepos,
             placeholder: t.form.pickRepo,
             disabled: disabled || busy === 'repos',
-            options: repos.map((entry) => ({
-              value: entry.repo,
-              label: entry.running ? `${entry.repo} · ${t.form.running}` : entry.repo,
-            })),
-            onChange: (value) => onChange({ repo: value }),
+            options: [
+              ...repos.map((entry) => ({
+                value: entry.repo,
+                label: entry.running ? `${entry.repo} · ${t.form.running}` : entry.repo,
+              })),
+              // 已保存但当前列表未加载出该仓库时，也回显它，避免下拉看起来“未选”
+              ...(row.repo && row.repo.includes('/') && !repos.some((e) => e.repo === row.repo)
+                ? [{ value: row.repo, label: row.repo }] : []),
+            ],
+            onChange: (value) => { onChange({ repo: value }); probeRepoPermission(value); setKeyCheck({ phase: 'idle', message: null }); },
           })
           : null,
 
@@ -1567,7 +1944,7 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
                 spellCheck: false,
                 autoComplete: 'off',
                 'aria-invalid': problem.proxyKey ? 'true' : undefined,
-                onChange: (event) => onChange({ proxyKey: event.target.value }),
+                onChange: (event) => { onChange({ proxyKey: event.target.value }); setKeyCheck({ phase: 'idle', message: null }); },
               }),
               h('button', {
                 type: 'button',
@@ -1645,6 +2022,8 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
     /** The configuration form for this plugin row. */
     function ConfigForm({ form }) {
       const orb = useOrbVisibility();
+      // 网关运行状态并进配置表单（配置区在「包含的组件」之前），需要状态快照。
+      const { data: statusData } = useSnapshot();
       const [snapshot, setSnapshot] = useState(() => form.getSnapshot());
       const [rows, setRows] = useState(null);
       const [general, setGeneral] = useState(null);
@@ -1652,7 +2031,7 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
       // 折叠的账号卡（下标集合）。账号多时用「收起全部」把页面压短。
       const [folded, setFolded] = useState(() => new Set());
       // 可折叠的全局设置分组：credit/other/backup 默认收起，避免长度把页面撑长
-      const [foldedGroups, setFoldedGroups] = useState(() => new Set(['credit', 'other', 'backup']));
+      const [foldedGroups, setFoldedGroups] = useState(() => new Set(['check', 'gateway', 'routing', 'credit', 'other', 'backup']));
       const groupFolded = (key) => foldedGroups.has(key);
       const toggleGroup = (key) => setFoldedGroups((prev) => {
         const next = new Set(prev);
@@ -1668,13 +2047,19 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
       const [showGatewayKey, setShowGatewayKey] = useState(false);
       // 备份与还原：范围、口令、进行中的动作、结果提示
       const [backupScope, setBackupScope] = useState('all');
-      const [backupPassword, setBackupPassword] = useState('');
       const [backupBusy, setBackupBusy] = useState(null);
       const [backupNote, setBackupNote] = useState(null);
       const seededAt = useRef(undefined);
       const dirtyRef = useRef(false);
       // 已保存配置的基线：取消新增行等操作后据此重算 dirty，避免假的「未保存」
       const baselineRef = useRef(null);
+      // 拖动排序：记下拖起的下标，放到目标位置后重排 rows 并标脏（保存写回配置顺序）
+      const dragIndexRef = useRef(null);
+      const moveRow = (from, to) => {
+        if (from === null || from === undefined || from === to) return;
+        setRows((prev) => { const a = [...prev]; const [m] = a.splice(from, 1); a.splice(to, 0, m); return a; });
+        setDirty(true); setNote(null);
+      };
       dirtyRef.current = dirty;
 
       useEffect(() => {
@@ -1734,22 +2119,31 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
         setNote(null);
       };
 
-      if (snapshot.status === 'loading' || rows === null) {
-        return h('div', { className: 'cnb2api' }, h('p', { className: 'cnb2api-note' }, t.form.loading));
-      }
+      // unavailable（无命名空间/不可写）时 rows/general 恒为 null，必须先于 loading 判断，
+      // 否则只读环境永远卡在「读取配置中…」。
       if (snapshot.status === 'unavailable') {
-        return h('div', { className: 'cnb2api' }, h('p', { className: 'cnb2api-note' }, t.form.readonly));
+        return h('div', { className: 'cnb2api' }, h(StatusPanel, null), h('p', { className: 'cnb2api-note' }, t.form.readonly));
+      }
+      if (snapshot.status === 'loading' || rows === null || general === null) {
+        return h('div', { className: 'cnb2api' }, h(StatusPanel, null), h('p', { className: 'cnb2api-note' }, t.form.loading));
       }
 
       const problems = validate(rows);
-      const intervalTooLow = Number(general.checkSeconds) > 0 && Number(general.checkSeconds) < 30;
+      const intervalTooLow = String(general.checkSeconds).trim() !== '' && Number(general.checkSeconds) < 30;
       const port = Number(general.gatewayPort);
-      const portBad = !(Number.isInteger(port) && port >= 1 && port <= 65535);
-      const lowBad = !(Number(general.lowCreditPercent) >= 1 && Number(general.lowCreditPercent) <= 100);
+      // 0 = 让内核分配；其余需 >=1024（非 root 绑不了特权端口）且 <=65535
+      const portBad = !(port === 0 || (Number.isInteger(port) && port >= 1024 && port <= 65535));
+      const lowBad = !(Number(general.lowCreditPercent) >= 0 && Number(general.lowCreditPercent) <= 100);
       const modelsBad = String(general.models || '').trim().length === 0;
       const floor = Number(general.creditFloorPercent);
       const floorBad = !(Number.isFinite(floor) && floor >= 0 && floor <= 100);
-      const blocked = anyBad(problems) || intervalTooLow || portBad || lowBad || floorBad || modelsBad;
+      // 任一账号的令牌缺必需权限（account-engage:r）时禁止保存：否则会存下一个
+      // 注定不可用的账号。可选权限（group-resource:r）缺失不阻止。
+      const REQUIRED_MISSING = ['account-engage:r', 'repo-cnb-trigger:r'];
+      const permBlocked = rows.some((r) => Array.isArray(r._permMissing) && r._permMissing.some((x) => REQUIRED_MISSING.includes(x)));
+      // 令牌改过但还没重新验证：不允许保存（否则会存下一个没验证过的令牌）。
+      const unverified = rows.some((r) => r.token && r.token.trim() && r._unverified === true);
+      const blocked = anyBad(problems) || intervalTooLow || portBad || lowBad || floorBad || modelsBad || permBlocked || unverified;
       const writable = snapshot.writable && !saving;
 
       const save = async () => {
@@ -1760,21 +2154,25 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
           // One atomic write: the account list plus the general settings shown here.
           const accepted = await form.mutate([
             { op: 'set', path: ['accounts'], value: toAccounts(rows) },
-            { op: 'set', path: ['checkSeconds'], value: Number(general.checkSeconds) || 120 },
+            { op: 'set', path: ['checkSeconds'], value: numOr(general.checkSeconds, 120) },
             { op: 'set', path: ['autoStart'], value: general.autoStart !== false },
             { op: 'set', path: ['locale'], value: general.locale || 'auto' },
             { op: 'set', path: ['gatewayHost'], value: general.gatewayHost || '0.0.0.0' },
-            { op: 'set', path: ['gatewayPort'], value: Number(general.gatewayPort) || 41729 },
+            { op: 'set', path: ['gatewayPort'], value: numOr(general.gatewayPort, 41729) },
             { op: 'set', path: ['gatewayKey'], value: String(general.gatewayKey || '') },
             { op: 'set', path: ['autoPublish'], value: general.autoPublish !== false },
-            { op: 'set', path: ['lowCreditPercent'], value: Number(general.lowCreditPercent) || 5 },
+            { op: 'set', path: ['lowCreditPercent'], value: numOr(general.lowCreditPercent, 5) },
             { op: 'set', path: ['lowCreditMessage'], value: String(general.lowCreditMessage || '') },
             { op: 'set', path: ['models'], value: String(general.models || '').trim() },
-            { op: 'set', path: ['creditFloorPercent'], value: Number(general.creditFloorPercent) || 0 },
+            { op: 'set', path: ['creditFloorPercent'], value: numOr(general.creditFloorPercent, 1) },
+            { op: 'set', path: ['routing'], value: String(general.routing || 'credit') },
+            { op: 'set', path: ['onRateLimit'], value: String(general.onRateLimit || 'switch') },
             { op: 'set', path: ['webdavUrl'], value: String(general.webdavUrl || '').trim() },
             { op: 'set', path: ['webdavUser'], value: String(general.webdavUser || '').trim() },
             { op: 'set', path: ['webdavPassword'], value: String(general.webdavPassword || '') },
             { op: 'set', path: ['autoBackup'], value: general.autoBackup === true },
+            { op: 'set', path: ['autoBackupEveryHours'], value: numOr(general.autoBackupEveryHours, 0) },
+            { op: 'set', path: ['backupPassword'], value: String(general.backupPassword || '') },
           ]);
           if (accepted) {
             // 保存成功后把草稿按已保存重建：否则新增行仍带 _isNew，
@@ -1783,8 +2181,13 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
             // 同步把基线推到刚保存的状态：否则 seed effect 若因 dirty 时序被跳过，
             // 基线会停留在保存前，「保存后再加行又取消」会误报「未保存」。
             baselineRef.current = { accounts: toAccounts(rows), general: projectGeneral(general) };
-            setDirty(false);
+            // **不能无条件置 false**：保存要往返一次 Host，期间用户可能又改了字段。
+            // 这时把 dirty 清掉，那些编辑既没有「未保存」提示、也没法撤销，
+            // 下一次 revision 到达还会整页覆盖掉它们。
+            // 按「当前草稿 vs 刚推上去的基线」重算，只有确实一致才算已保存。
+            recomputeDirty(rows);
             setNote({ tone: 'ok', text: t.form.saved });
+
             // 自动备份：保存成功后静默推一次；失败只提示，不影响「已保存」的结论
             if (general?.autoBackup === true && String(general?.webdavUrl || '').trim()) {
               pushToWebdav(true).then((ok) => {
@@ -1824,7 +2227,7 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
           // 立刻回收会让部分浏览器来不及开始下载
           setTimeout(() => URL.revokeObjectURL(url), 10_000);
         } catch (error) {
-          setBackupNote({ tone: 'error', text: `保存文件失败 · ${String(error?.message || error)}` });
+          setBackupNote({ tone: 'error', text: `${t.form.backupSaveFileFailed} · ${String(error?.message || error)}` });
         }
       };
 
@@ -1848,7 +2251,7 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
       const restoreFromText = async (content, source) => {
         const { ok, body } = await postJson('/cnb2api/backup/import', {
           content,
-          password: backupPassword,
+          password: String(general?.backupPassword || ''),
           existing: draftAccounts(),
         });
         if (!ok) {
@@ -1923,10 +2326,16 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
           scope: backupScope,
           accounts: backupScope === 'settings' ? [] : draftAccounts(),
           settings: backupScope === 'accounts' ? {} : draftSettings(),
-          password: backupPassword,
+          password: String(general?.backupPassword || ''),
         });
         if (!ok) {
           setBackupNote({ tone: 'error', text: body.reason || t.form.saveFailed });
+          return null;
+        }
+        // Host 回了 ok 却没有 doc：版本不匹配或接口变了。这里必须给提示，
+        // 否则「导出」「上传」都只会在调用方 `if (!doc) return` 处静默什么都不做。
+        if (!body.doc) {
+          setBackupNote({ tone: 'error', text: t.form.saveFailed });
           return null;
         }
         return body.doc;
@@ -2006,12 +2415,13 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
           onClick: () => { setNoteBar(bar); discard(); },
         }, t.form.discard),
         // 被禁用时说明原因：否则用户只看到一个灰按钮，以为什么都没有（持续状态，两条都显示）
-        blocked && writable ? h('span', { className: 'cnb2api-note' }, t.form.blockedHint) : null,
+        blocked && writable ? h('span', { className: 'cnb2api-note' }, permBlocked ? t.form.scopeBlocked : unverified ? t.form.scopeVerifyFirst : t.form.blockedHint) : null,
         note && noteBar === bar ? h('span', { className: 'cnb2api-note', 'data-tone': note.tone }, note.text) : null,
         !snapshot.writable ? h('span', { className: 'cnb2api-note' }, t.form.readonly) : null,
       ];
 
       return h('div', { className: 'cnb2api' },
+        h(StatusPanel, null),
         h('p', { className: 'cnb2api-note' }, t.form.intro),
 
         // 账号区：标题 + 计数，让人一眼看到「配了几个」
@@ -2037,12 +2447,21 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
           t,
           disabled: !writable,
           collapsed: folded.has(row._id),
+          draggable: writable,
+          onDragStart: (e) => { dragIndexRef.current = index; if (e && e.dataTransfer) { try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(index)); } catch { /* ignore */ } } },
+          onDragOver: (e) => { if (e && e.preventDefault) e.preventDefault(); },
+          onDrop: (e) => { if (e && e.preventDefault) e.preventDefault(); const from = dragIndexRef.current; dragIndexRef.current = null; moveRow(from, index); },
+          onDragEnd: () => { dragIndexRef.current = null; },
           onToggleCollapse: () => setFolded((prev) => {
             const next = new Set(prev);
             if (next.has(row._id)) next.delete(row._id); else next.add(row._id);
             return next;
           }),
           onChange: (patch) => edit(index, patch),
+          // 权限缺失写回草稿行（直接 setRows，不经 edit，避免把「验证」标成用户改动）。
+          // 保存时据此阻止：缺必需权限（account-engage:r）不允许保存。
+          onPermChange: (missing) => setRows((prev) => prev.map((r) => (r._id === row._id ? { ...r, _permMissing: missing } : r))),
+          onVerifiedChange: (verified) => setRows((prev) => prev.map((r) => (r._id === row._id ? { ...r, _unverified: !verified } : r))),
           onCancel: () => {
             // 取消新增行：移除草稿后按基线重算 dirty（输入过内容也不该留下假的「未保存」）
             const nextRows = rows.filter((_, at) => at !== index);
@@ -2080,7 +2499,7 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
         h('div', { className: 'cnb2api-sec' },
           h('div', { className: 'cnb2api-head' }, h('h3', { className: 'cnb2api-title' }, t.form.general)),
 
-          h('div', { className: 'cnb2api-subhead' }, t.form.groupCheck),
+          foldGroup('check', t.form.groupCheck, [
           h('div', { className: 'cnb2api-setting' },
             h('div', { className: 'cnb2api-setting-main' },
               h('label', { className: 'cnb2api-setting-label', htmlFor: 'cnb2api-interval' }, t.form.checkSeconds),
@@ -2104,8 +2523,9 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
                 setNote(null);
               },
             })),
+          ]),
 
-          h('div', { className: 'cnb2api-subhead' }, t.form.groupGateway),
+          foldGroup('gateway', t.form.groupGateway, [
           h('div', { className: 'cnb2api-setting' },
             h('div', { className: 'cnb2api-setting-main' },
               h('label', { className: 'cnb2api-setting-label', htmlFor: 'cnb2api-host' }, t.form.gatewayHost),
@@ -2137,7 +2557,7 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
               id: 'cnb2api-gwport',
               className: 'cnb2api-input cnb2api-input-num',
               type: 'number',
-              min: 1024,
+              min: 0,
               max: 65535,
               step: 1,
               value: general.gatewayPort,
@@ -2196,6 +2616,79 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
                 },
               }, t.form.gatewayRegenerate))),
 
+          // 网关运行状态（只读）：并进「网关」设置组，随配置表单一起位于「包含的组件」
+          // 之前，省掉另开一张卡片。数据来自状态快照。
+          statusData?.gateway
+            ? h('div', { className: 'cnb2api-gwstatus' },
+              h('div', { className: 'cnb2api-subhead' }, t.form.gatewayStatus),
+              !statusData.gateway.listening
+                ? h('p', { className: 'cnb2api-note', 'data-tone': 'error' }, t.panel.gatewayDown)
+                : h(Fragment, null,
+                  h('div', { className: 'cnb2api-gwrow' },
+                    h('span', { className: 'cnb2api-gwlabel' }, t.panel.gatewayBase),
+                    h('code', { className: 'cnb2api-code' }, statusData.gateway.baseUrl || ''),
+                    h(CopyButton, { text: statusData.gateway.baseUrl || '', t })),
+                  ...(statusData.gateway.lanOnly && (statusData.gateway.lan || []).length > 0
+                    ? statusData.gateway.lan.map((url, at) => h('div', { className: 'cnb2api-gwrow', key: `gwlan-${at}` },
+                      h('span', { className: 'cnb2api-gwlabel' }, t.panel.gatewayLan),
+                      h('code', { className: 'cnb2api-code' }, url),
+                      h(CopyButton, { text: url, t })))
+                    : []),
+                  h('p', {
+                    className: 'cnb2api-note',
+                    'data-tone': statusData.published?.state === 'published' ? 'ok'
+                      : statusData.published?.state === 'failed' ? 'error' : undefined,
+                  }, statusData.published?.state === 'published'
+                    ? `${t.panel.gatewayPublishOn} · ${statusData.published.route || ''}`.trim()
+                    : statusData.published?.state === 'failed'
+                      ? `${t.panel.gatewayPublishFailed} · ${statusData.published.reason || ''}`
+                      : t.panel.gatewayPublishOff),
+                  h('p', { className: 'cnb2api-hint' },
+                    `${t.panel.gatewayRequests} ${statusData.gateway.requests || 0}`)))
+            : null,
+          ]),
+
+          foldGroup('routing', t.form.groupRouting, [
+          h('div', { className: 'cnb2api-setting' },
+            h('div', { className: 'cnb2api-setting-main' },
+              h('label', { className: 'cnb2api-setting-label', htmlFor: 'cnb2api-routing' }, t.form.routing),
+              h('span', { className: 'cnb2api-hint' }, t.form.routingHint),
+            ),
+            h('select', {
+              id: 'cnb2api-routing',
+              className: 'cnb2api-input cnb2api-input-host',
+              value: general.routing || 'credit',
+              disabled: !writable,
+              onChange: (event) => {
+                setGeneral((prev) => ({ ...prev, routing: event.target.value }));
+                setDirty(true);
+                setNote(null);
+              },
+            },
+            h('option', { value: 'credit' }, t.form.routingCredit),
+            h('option', { value: 'order' }, t.form.routingOrder),
+            h('option', { value: 'roundRobin' }, t.form.routingRoundRobin))),
+
+          h('div', { className: 'cnb2api-setting' },
+            h('div', { className: 'cnb2api-setting-main' },
+              h('label', { className: 'cnb2api-setting-label', htmlFor: 'cnb2api-ratelimit' }, t.form.onRateLimit),
+              h('span', { className: 'cnb2api-hint' }, t.form.onRateLimitHint),
+            ),
+            h('select', {
+              id: 'cnb2api-ratelimit',
+              className: 'cnb2api-input cnb2api-input-host',
+              value: general.onRateLimit || 'switch',
+              disabled: !writable,
+              onChange: (event) => {
+                setGeneral((prev) => ({ ...prev, onRateLimit: event.target.value }));
+                setDirty(true);
+                setNote(null);
+              },
+            },
+            h('option', { value: 'switch' }, t.form.onRateLimitSwitch),
+            h('option', { value: 'stay' }, t.form.onRateLimitStay))),
+          ]),
+
           foldGroup('credit', t.form.groupCredit, [
           h('div', { className: 'cnb2api-setting' },
             h('div', { className: 'cnb2api-setting-main' },
@@ -2234,7 +2727,7 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
               id: 'cnb2api-low',
               className: 'cnb2api-input cnb2api-input-num',
               type: 'number',
-              min: 1,
+              min: 0,
               max: 100,
               step: 1,
               value: general.lowCreditPercent,
@@ -2286,7 +2779,7 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
                     consumed: '1157',
                     remain: '9',
                     total: '1166',
-                    threshold: String(general.lowCreditPercent || 5),
+                    threshold: String(numOr(general.lowCreditPercent, 5)),
                     unit: 'cr',
                   },
                 ))))),
@@ -2418,9 +2911,13 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
               id: 'cnb2api-backup-pass',
               className: 'cnb2api-input cnb2api-input-host',
               type: 'password',
-              value: backupPassword,
+              value: general.backupPassword || '',
               autoComplete: 'new-password',
-              onChange: (event) => { setBackupPassword(event.target.value); setBackupNote(null); },
+              disabled: !writable,
+              onChange: (event) => {
+                setGeneral((prev) => ({ ...prev, backupPassword: event.target.value }));
+                setDirty(true); setNote(null); setBackupNote(null);
+              },
             })),
 
           h('div', { className: 'cnb2api-setting' },
@@ -2525,6 +3022,31 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
                   disabled: !!backupBusy,
                   onClick: downloadFromWebdav,
                 }, backupBusy === 'download' ? t.form.backupWorking : t.form.backupDownload)))),
+
+          h('div', { className: 'cnb2api-setting' },
+            h('div', { className: 'cnb2api-setting-main' },
+              h('label', { className: 'cnb2api-setting-label', htmlFor: 'cnb2api-auto-backup-hours' }, t.form.backupEvery),
+              h('span', { className: 'cnb2api-hint' }, t.form.backupEveryHint),
+            ),
+            h('input', {
+              id: 'cnb2api-auto-backup-hours',
+              className: 'cnb2api-input cnb2api-input-num',
+              type: 'number',
+              min: 0,
+              step: 1,
+              value: general.autoBackupEveryHours,
+              disabled: !writable,
+              onChange: (event) => {
+                setGeneral((prev) => ({ ...prev, autoBackupEveryHours: event.target.value }));
+                setDirty(true); setNote(null);
+              },
+            })),
+
+          statusData?.backup && statusData.backup.lastAt
+            ? h('p', { className: 'cnb2api-hint' },
+              `${t.form.backupLast} ${new Date(statusData.backup.lastAt).toLocaleString()} · ${statusData.backup.state}`
+              + (statusData.backup.error ? ` · ${statusData.backup.error}` : ''))
+            : null,
 
           // 备份操作自己的结果提示：与「保存」的 note 分开，避免相互覆盖
           backupNote
@@ -2686,6 +3208,36 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
       const [busy, setBusy] = useState(null);
       const [note, setNote] = useState(null);
 
+      // 无障碍：卡片打开时按 Esc 关闭（仅浏览器环境挂监听；测试/无 DOM 环境跳过）
+      useEffect(() => {
+        if (!open || typeof document === 'undefined') return undefined;
+        const onKey = (event) => { if (event.key === 'Escape') setOpen(false); };
+        document.addEventListener('keydown', onKey);
+        return () => document.removeEventListener('keydown', onKey);
+      }, [open]);
+
+      // 焦点管理：卡片打开时把焦点移入并做简单焦点陷阱，关闭时还原（仅浏览器环境）
+      useEffect(() => {
+        if (!open || typeof document === 'undefined') return undefined;
+        const card = document.querySelector('.cnb2api-orb-card');
+        const previous = (typeof document.activeElement !== 'undefined') ? document.activeElement : null;
+        if (card && typeof card.focus === 'function') card.focus();
+        const onKey = (event) => {
+          if (event.key !== 'Tab' || !card) return;
+          const items = card.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+          if (items.length === 0) return;
+          const first = items[0];
+          const last = items[items.length - 1];
+          if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+          else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+        };
+        document.addEventListener('keydown', onKey);
+        return () => {
+          document.removeEventListener('keydown', onKey);
+          if (previous && typeof previous.focus === 'function') previous.focus();
+        };
+      }, [open]);
+
       // 用户调整 DSH 窗口大小后，把球重新夹回可视区：否则停在旧坐标上，
       // 窗口缩小后球就跑到窗口外/被挡住，看不见也点不到。
       useEffect(() => {
@@ -2693,8 +3245,6 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
         window.addEventListener('resize', onResize);
         return () => window.removeEventListener('resize', onResize);
       }, []);
-
-      if (!visible) return null;
 
       const accounts = data?.accounts || [];
       // 球面显示「最卡住的那一环」：异常 > 无额 > 掉线 > 停止 > 未知 > 可用
@@ -2792,6 +3342,9 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
       // 组件在拖动中被卸载（插件重载/profile 切换）时兜底摘监听
       useEffect(() => () => detachDrag(), []);
 
+      // 所有 hook 必须在这行之前调用完毕；隐藏悬浮球时只是不渲染，不能少跑 hook。
+      if (!visible) return null;
+
       const style = { left: `${point.x}px`, top: `${point.y}px` };
 
       // 卡片弹出方向：按球在窗口里的位置选空间更大的一侧，避免贴边时弹到窗口外被遮挡。
@@ -2828,6 +3381,13 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
           'aria-expanded': open ? 'true' : 'false',
           title: tooltip,
           onPointerDown,
+          // 键盘可达：Enter/Space 打开/关闭卡片（拖动走 pointer 事件，不受影响）
+          onKeyDown: (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              setOpen((prev) => !prev);
+            }
+          },
         },
           h(Ring, { percent: percent === null ? 0 : percent, tone, size: ORB_SIZE }),
           h('span', { className: 'cnb2api-orb-text' },
@@ -2838,7 +3398,7 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
 
         open
           ? h('div', {
-            className: 'cnb2api-orb-card', role: 'dialog', 'aria-label': t.panel.title,
+            className: 'cnb2api-orb-card', role: 'dialog', 'aria-modal': 'true', tabIndex: -1, 'aria-label': t.panel.title,
             style: cardStyle,
           },
             h('div', { className: 'cnb2api-head' },
@@ -2856,11 +3416,25 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
                 onClick: () => setOpen(false),
               }, h('span', { className: 'cnb2api-icon', 'aria-hidden': 'true' }, '×'))),
 
+            // 总览摘要：可用 X/共 N · 冷却 · 距月末 N 天（小空间里最有用）
+            data?.configured
+              ? (() => {
+                const accs = data.accounts || [];
+                const usableN = accs.filter((a) => a.usable !== false).length;
+                const coolN = accs.filter((a) => a.cooling && Number(a.cooling.remainingMs) > 0).length;
+                const dl = data.period && data.period.daysLeft;
+                return h('p', { className: 'cnb2api-orb-summary' },
+                  `${t.panel.healthUsable} ${usableN}/${accs.length}`
+                  + (coolN > 0 ? ` · ${t.panel.healthCooling} ${coolN}` : '')
+                  + (dl != null ? ` · ${t.panel.briefMonthEnd} ${dl} ${t.panel.briefDay}` : ''));
+              })()
+              : null,
+
             // 只有这一块滚动：标题栏和底部按钮都留在原地，
             // 否则滚到底就找不到关闭按钮了。
             h('div', { className: 'cnb2api-orb-list' },
               phase === 'error'
-                ? h('p', { className: 'cnb2api-note', 'data-tone': 'error' }, `${t.panel.failed} · ${t.orb.openDetails}`)
+                ? h('p', { className: 'cnb2api-note', 'data-tone': 'error' }, t.panel.failed)
                 : !data?.configured
                   ? h('p', { className: 'cnb2api-note' }, t.panel.empty)
                   // 和插件页用同一个组件。之前这里是一份手写的重复实现，
@@ -2886,7 +3460,10 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
     // ---------------------------------------------------------------- wiring
 
     return {
-      inject: ['slots', 'configForms'],
+      // `configForms` 只在 DSH ≥ 0.1.7-rc.1 存在（更早的版本没有这个服务）。
+      // 它必须从 inject 里拿掉，否则旧版页面上整个客户端插件都不会激活：
+      // 缺少时只是不注册配置表单，状态面板与悬浮球照常工作。
+      inject: ['slots'],
       apply(ctx) {
         useStyles(ctx);
 
@@ -2900,7 +3477,12 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
          * @param {string} panelId - registered main-panel key.
          */
         const openPanel = (panelId) => {
-          const layout = ctx.get?.('layout') ?? ctx.layout;
+          // 只能用 ctx.get()：Cordis 的 Context 是个 Proxy，访问**没有 inject**
+          // 的服务属性会抛 `cannot get property "x" without inject`。
+          // `ctx.get(name)` 是唯一「不需要 inject」的安全读法，服务不存在时返回
+          // undefined。写成 `ctx.get?.('layout') ?? ctx.layout` 的话，缺服务时
+          // 会去读 ctx.layout 并当场抛错 —— 正是想避免的那种崩溃。
+          const layout = ctx.get?.('layout');
           if (!layout?.selectPanel) {
             // 没有布局服务时不要假装成功：告诉用户自己去点哪里
             console.warn('[cnb2api] 这个 profile 没有 layout 服务，无法切换到插件页');
@@ -2915,17 +3497,22 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
           }
         };
 
-        // Workspace panel: only on our own bundle or row page. This slot is visible
-        // on every plugin page, so anything else must render nothing.
-        ctx.slots.inject('plugins.detail.section', () => ctx.slots.register({
-          name: 'plugins.detail.section',
-          id: 'cnb2api-status',
-          order: 10,
-        }, ({ subject }) => {
-          if (subject?.kind !== 'bundle' && subject?.kind !== 'row') return null;
-          if (subject.pkg?.name !== PACKAGE) return null;
-          return h(StatusPanel, null);
-        }));
+        /**
+         * 打开「本插件」的详情页。
+         *
+         * 插件管理器通过 `ctx.reflect.provide('pluginNavigation', { openBundle })` 暴露了
+         * 一个能定位到具体包详情的服务：`openBundle(包名)` 会切到插件面板并选中该包的详情，
+         * 而不是停在插件列表。拿不到它时退回插件面板（旧的 openPanel('plugins')）。
+         */
+        const openPluginDetail = () => {
+          const nav = ctx.get?.('pluginNavigation');
+          if (nav?.openBundle) {
+            try { nav.openBundle(PACKAGE); return; } catch (error) {
+              console.warn(`[cnb2api] 打开插件详情失败：${error?.message || error}`);
+            }
+          }
+          openPanel('plugins');
+        };
 
         // Floating ball: frame-wide overlay, above every column. Entries here must
         // opt into pointer events themselves — the layer is click-through — so the
@@ -2942,7 +3529,7 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
           id: 'cnb2api-orb',
           order: 20,
         }, () => h(Orb, {
-          onOpen: () => openPanel('plugins'),
+          onOpen: () => openPluginDetail(),
         })));
 
         // 配置只有一个入口：**插件详情页**（plugins.bundle.config，key = 包名）。
@@ -2951,13 +3538,41 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
         // 用户得先进组件才能配；而且行标题会变成可点入口，多一套重复的表单。
         // 也不注册 plugins.detail.actions 的「配置」按钮：人都已经在详情页、
         // 表单就在眼前，再放一个按钮只会让人以为要跳转。
-        const form = ctx.configForms.get(ENTRY);
-        ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
-          name: 'plugins.bundle.config',
-          key: PACKAGE,
-        }, ({ view }) => (view === 'summary'
-          ? table((form.getSnapshot?.()?.value || {}).locale).form.title
-          : h(ConfigForm, { form }))));
+        //
+        // `configForms` 在旧版 DSH（< 0.1.7-rc.1）不存在：那时不注册这个插槽，
+        // 配置仍可改 `cordis.patch.yml`，而不是让整个插件加载失败。
+        //
+        // 必须只用 ctx.get()：Cordis 是 Proxy，`ctx.configForms` 在未 inject 时
+        // 会抛 `cannot get property "configForms" without inject`。曾经写成
+        // `ctx.get?.('configForms') ?? ctx.configForms` —— 服务缺失时兜底那一半
+        // 正好抛错，把「优雅降级」变成「整个客户端插件不激活」。
+        const configForms = ctx.get?.('configForms');
+        if (configForms?.get) {
+          const form = configForms.get(ENTRY);
+          // 「工作区状态」与配置表单一起渲染：配置表单所在的插槽在「包含的组件」之前，
+          // 状态也随之到前面，不再单独占详情页底部。view==='status' 只用于隔离渲染
+          // 状态面板本身（测试与内部复用），宿主只用 'page' / 'summary'。
+          ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+            name: 'plugins.bundle.config',
+            key: PACKAGE,
+          }, ({ view }) => {
+            if (view === 'summary') return table((form?.getSnapshot?.()?.value || {}).locale).form.title;
+            if (view === 'status') return h(StatusPanel, null);
+            return h(ConfigForm, { form });
+          }));
+        } else {
+          // 旧版 DSH 没有 configForms：配置表单不可用，但只读的状态面板仍要能看 ——
+          // 退回详情区块（此时没有配置表单，不会重复）。
+          ctx.slots.inject('plugins.detail.section', () => ctx.slots.register({
+            name: 'plugins.detail.section',
+            id: 'cnb2api-status',
+            order: 10,
+          }, ({ subject }) => {
+            if (subject?.kind !== 'bundle' && subject?.kind !== 'row') return null;
+            if (subject.pkg?.name !== PACKAGE) return null;
+            return h(StatusPanel, null);
+          }));
+        }
 
       },
     };

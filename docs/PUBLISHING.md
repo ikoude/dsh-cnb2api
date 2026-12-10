@@ -8,7 +8,7 @@
 - [ ] `npm test` 全绿
 - [ ] 仓库里**没有令牌**（令牌在用户自己的 `~/.dsh/.../cordis.patch.yml`，不该进仓库）
 - [ ] `package.json` 的 `repository` / `homepage` / `bugs` 指向真实仓库
-- [ ] `engines.dsh` 与实际支持的 DSH 版本一致（现在是 `>=0.2.2-rc.5`）
+- [ ] `engines.dsh` 与实际支持的 DSH 版本一致（现在是 `>=0.1.6-alpha.2`）
 
 ## 1. 本地目录（只给自己 / 同机）
 

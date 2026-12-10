@@ -75,7 +75,19 @@ function mount(initial) {
     // 后续测试替换 globalThis.fetch 后它们会拿旧后端继续跑，污染断言。
     const result = fn();
     if (typeof result === 'function') disposers.push(result);
-    return () => {};
+    // 返回的 disposer 就是 cordis 里 ctx.effect() 的 Disposable：
+    // 插件在删账号时会调用它释放该 monitor 的 effect。
+    let released = false;
+    const dispose = () => {
+      if (released) return;
+      released = true;
+      if (typeof result === 'function') {
+        const at = disposers.indexOf(result);
+        if (at >= 0) disposers.splice(at, 1);
+        result();
+      }
+    };
+    return dispose;
   },
   };
   plugin.apply(ctx, config);
@@ -86,6 +98,8 @@ function mount(initial) {
     /** Simulate a settings write: re-resolve config without restarting the entry. */
     set(next) { parsed = plugin.Config(next); },
     route(path) { return routes.find((row) => row.path === path); },
+    /** 当前挂着的 effect 数量，用来验证删账号时是否有释放。 */
+    disposerCount() { return disposers.length; },
     dispose() {
       for (const fn of disposers.reverse()) {
         try { fn(); } catch { /* 清理失败不影响断言 */ }
@@ -107,7 +121,7 @@ function call(route, { url = '/', method = 'GET', headers = {} } = {}) {
   });
 }
 
-test('装配：三个工具与九条自用路由', () => {
+test('装配：三个工具与十一条自用路由', () => {
   globalThis.fetch = backend().impl;
   const host = mount({ accounts: [] });
   assert.deepEqual([...host.tools.keys()].sort(), ['cnb2api_quota', 'cnb2api_start', 'cnb2api_status']);
@@ -115,8 +129,10 @@ test('装配：三个工具与九条自用路由', () => {
     'exact /cnb2api/backup/export',
     'exact /cnb2api/backup/import',
     'exact /cnb2api/backup/webdav',
+    'exact /cnb2api/diagnose',
     'exact /cnb2api/login/orgs',
     'exact /cnb2api/login/proxy-key',
+    'exact /cnb2api/login/repo-scopes',
     'exact /cnb2api/login/repos',
     'exact /cnb2api/login/token',
     'exact /cnb2api/start',
@@ -371,4 +387,46 @@ test('设置：警戒线/保底线为 0 时如实保留（0 是合法值，不�
   assert.equal(body.lowCreditPercent, 0, 'lowCreditPercent=0 不该被兜底成 5');
   assert.equal(body.creditFloorPercent, 0, 'creditFloorPercent=0 不该被兜底成 1');
   host.dispose();
+});
+
+test('删账号时释放它的 effect，换令牌不会累积（identity 含令牌指纹）', async () => {
+  // 回归：reconcile 的删除路径只 stop()，不释放 ctx.effect 的 disposer ——
+  // 而 identity 含令牌指纹，每次换令牌都是「删旧建新」，effect 一直挂到插件卸载。
+  globalThis.fetch = backend({
+    workspaces: [{ sn: 'sn-1', status: 'running', slug: 'acme/gateway', branch: 'main' }],
+    logs: { 'sn-1': 'PROXY_URI=https://abc12345-9001.cnb.run' },
+  }).impl;
+  const host = mount({
+    accounts: [{ token: 'nk-a', repo: 'acme/gateway', proxyKey: 'sk' }],
+  });
+  const countMonitors = () => host.disposerCount();
+  const before = countMonitors();
+
+  // 换令牌 = 删旧建新
+  host.set({ accounts: [{ token: 'nk-b', repo: 'acme/gateway', proxyKey: 'sk' }] });
+  await wait(1400);
+  const afterOne = countMonitors();
+
+  host.set({ accounts: [{ token: 'nk-c', repo: 'acme/gateway', proxyKey: 'sk' }] });
+  await wait(1400);
+  const afterTwo = countMonitors();
+
+  assert.equal(
+    afterTwo <= before + 1,
+    true,
+    `effect 应保持常量：初始 ${before}，换一次 ${afterOne}，换两次 ${afterTwo}`,
+  );
+  host.dispose();
+});
+
+test('状态接口对非回环/未知来源打码网关密钥', async () => {
+  globalThis.fetch = backend().impl;
+  const host = mount({ accounts: [] });
+  try {
+    const body = await call(host.route('/cnb2api/status'));
+    assert.equal(typeof body.gateway.key, 'string');
+    assert.ok(body.gateway.key === '' || body.gateway.key.endsWith('…'), '无回环 socket/Host 时密钥应打码');
+  } finally {
+    host.dispose();
+  }
 });

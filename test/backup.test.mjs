@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BACKUP_FORMAT, SCOPE, buildBackup, mergeAccounts, parseBackup } from '../lib/backup.mjs';
-import { davTarget } from '../lib/webdav.mjs';
+import { davGet, davTarget } from '../lib/webdav.mjs';
 
 const ACCOUNTS = [
   { token: 'nk-a', repo: 'acme/gateway', proxyKey: 'sk-a', branch: 'main', port: 9001 },
@@ -77,6 +77,17 @@ test('WebDAV 目标地址：目录补文件名，拒绝非 http 协议', () => {
   assert.throws(() => davTarget(''), /先填 WebDAV 地址/);
 });
 
+test('WebDAV 目标地址：孤立的 ? 与 # 也要拒绝', () => {
+  // 回归：`new URL('.../dav/?').search` 是空串，原来的 `if (url.search)` 判不出来，
+  // 于是 `?` 被拼到文件名后面，变成 `backup.json?` 这种目标。
+  assert.throws(() => davTarget('https://dav.example.com/dav/?'), /查询参数/);
+  assert.throws(() => davTarget('https://dav.example.com/dav/#'), /# 片段/);
+  assert.throws(() => davTarget('https://dav.example.com/dav/?x=1'), /查询参数/);
+  assert.throws(() => davTarget('https://dav.example.com/dav/#frag'), /# 片段/);
+  // 正常的目录地址仍要能补文件名
+  assert.equal(davTarget('https://dav.example.com/dav/'), 'https://dav.example.com/dav/cnb2api-backup.json');
+});
+
 test('畸形输入不崩：空条目、非对象设置、缺版本、非法 scope', () => {
   assert.equal(buildBackup({ scope: SCOPE.all, accounts: [null, 3, {}], settings: null }).data.accounts.length, 0);
   assert.throws(() => parseBackup(JSON.stringify({ format: BACKUP_FORMAT })), /缺少版本号/);
@@ -118,4 +129,110 @@ test('合并：现有重复仓库去重、保留额外字段、repo 大小写归
 test('WebDAV 地址拒绝 # 片段与 ? 查询', () => {
   assert.throws(() => davTarget('https://dav.example.com/a.json#frag'), /不要带 # 片段/);
   assert.throws(() => davTarget('https://dav.example.com/a.json?x=1'), /不要带 \? 查询参数/);
+});
+
+test('设置里的非法数值与伪布尔不会被写进备份', () => {
+  // 回归：`Number('abc')` 是 NaN，JSON 化后变成 null，还原时被当成「没设置」
+  // 而静默回到默认值；字符串 'false' 则会被 `!== false` 判成 true。
+  const doc = buildBackup({ scope: SCOPE.settings, settings: { checkSeconds: 'abc', gatewayPort: Infinity, autoStart: 'false', locale: 'zh' } });
+  assert.deepEqual(doc.data.settings, { locale: 'zh' });
+});
+
+test('备份版本号必须有下界', () => {
+  // 回归：此前只校验上界，version:0 / -1 / 0.5 都会被当成 v1 解析。
+  for (const version of [0, -1, 0.5]) {
+    assert.throws(
+      () => parseBackup({ format: BACKUP_FORMAT, version, data: { accounts: [{ token: 't', repo: 'a/b' }] } }),
+      /无效/,
+      `version=${version} 应被拒绝`,
+    );
+  }
+});
+
+test('scrypt 参数超出本机内存上限时，报参数问题而不是「口令不对」', () => {
+  // 回归：N=65536,r=8 需要 64MiB，超过 Node 默认 maxmem，原实现会被
+  // 裸 catch 成「口令不对」，让用户反复试口令。
+  const doc = {
+    format: BACKUP_FORMAT,
+    version: 1,
+    scope: SCOPE.accounts,
+    encrypted: true,
+    kdf: { name: 'scrypt', N: 65536, r: 8, p: 1, salt: 'AAAAAAAAAAAAAAAAAAAAAA==' },
+    cipher: { name: 'aes-256-gcm', iv: 'AAAAAAAAAAAAAAAA', tag: 'AAAAAAAAAAAAAAAAAAAAAA==' },
+    data: 'AAAA',
+  };
+  assert.throws(() => parseBackup(doc, 'pw'), /加密参数超出允许范围/);
+});
+
+test('scope 与内容矛盾时按 scope 裁剪', () => {
+  // 回归：scope:'settings' 却带账号时，界面会把根本不会写回的账号算进 added。
+  const parsed = parseBackup({
+    format: BACKUP_FORMAT, version: 1, scope: SCOPE.settings,
+    data: { accounts: [{ token: 't', repo: 'a/b' }], settings: { checkSeconds: 60 } },
+  });
+  assert.deepEqual(parsed.accounts, []);
+  assert.equal(parsed.settings.checkSeconds, 60);
+});
+
+test('WebDAV 下载：超大响应被拒绝而不是整份读进内存', async () => {
+  // 回归：davGet 原用 `await response.text()`，对响应体大小没有任何上限。
+  // 地址由用户填写，服务端可能返回任意大的正文。
+  const http = await import('node:http');
+  const big = http.createServer((request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end('x'.repeat(9 * 1024 * 1024)); // 9MiB > 8MiB 上限
+  });
+  await new Promise((r) => big.listen(0, '127.0.0.1', r));
+  try {
+    await assert.rejects(
+      () => davGet({ url: `http://127.0.0.1:${big.address().port}/backup.json` }),
+      /太大/,
+    );
+  } finally {
+    big.closeAllConnections?.();
+    big.close();
+  }
+});
+
+test('WebDAV 下载：正常小文件仍能取回', async () => {
+  const http = await import('node:http');
+  const small = http.createServer((request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end('{"format":"cnb2api-backup"}');
+  });
+  await new Promise((r) => small.listen(0, '127.0.0.1', r));
+  try {
+    const got = await davGet({ url: `http://127.0.0.1:${small.address().port}/backup.json` });
+    assert.match(got.content, /cnb2api-backup/);
+  } finally {
+    small.closeAllConnections?.();
+    small.close();
+  }
+});
+
+test('备份包含路由/到期/粘滞/限流等新设置（白名单不再漏字段）', () => {
+  const doc = buildBackup({ scope: SCOPE.settings, settings: { ...SETTINGS, routing: 'roundRobin', onRateLimit: 'stay', autoBackup: true } });
+  assert.equal(doc.encrypted, false);
+  const s = doc.data.settings;
+  assert.equal(s.routing, 'roundRobin');
+  assert.equal(s.onRateLimit, 'stay');
+  assert.equal(s.autoBackup, true);
+});
+
+test('范围 all 但只有设置、没有账号也能解析（不再误报没有账号）', () => {
+  const doc = buildBackup({ scope: SCOPE.all, accounts: [], settings: { checkSeconds: 120 } });
+  const parsed = parseBackup(JSON.stringify(doc));
+  assert.equal(parsed.accounts.length, 0);
+  assert.equal(parsed.settings.checkSeconds, 120);
+});
+
+test('davTarget 拒绝带用户名/密码的地址', () => {
+  assert.throws(() => davTarget('https://user:pass@dav.example.com/dav'), /用户名\/密码/);
+});
+
+test('定时备份设置入备份，但备份口令不写入备份（避免泄露）', () => {
+  const doc = buildBackup({ scope: SCOPE.settings, settings: { ...SETTINGS, autoBackupEveryHours: 24, backupPassword: 'secret-pass' } });
+  const s = doc.data.settings;
+  assert.equal(s.autoBackupEveryHours, 24);
+  assert.ok(!('backupPassword' in s), '备份口令不得写进备份文件');
 });

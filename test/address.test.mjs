@@ -1,7 +1,7 @@
 // 地址与仓库：纯字符串变换。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fillPort, findGatewayUrl, findGatewayUrlInLog, hostOf, maskHost, maskUrl, parseRepo } from '../lib/address.mjs';
+import { fillPort, findGatewayUrl, findGatewayUrlInLog, hostOf, isOrgName, maskHost, maskUrl, orgOf, parseRepo } from '../lib/address.mjs';
 
 test('模板端口会被替换成真实端口', () => {
   assert.equal(fillPort('https://abc-{{port}}.cnb.run', 9001), 'https://abc-9001.cnb.run');
@@ -95,4 +95,49 @@ test('日志地址解析边界：PROXY_URI 带路径/尾字符时不污染基址
 test('fillPort 端口缺省时不写出 undefined 主机名', () => {
   assert.equal(fillPort('https://x-{{port}}.cnb.run'), 'https://x-{{port}}.cnb.run');
   assert.equal(fillPort('https://x-{{port}}.cnb.run', 9001), 'https://x-9001.cnb.run');
+});
+
+test('组织名：字母数字与 - _ . 合法，特殊字符不能开头或结尾', () => {
+  const legal = ['acme', 'Acme', 'my-org', 'my_org', 'acme.com', 'a', 'A9', 'a-b_c.d', '0rg'];
+  for (const name of legal) {
+    assert.equal(isOrgName(name), true, `${JSON.stringify(name)} 应判为合法`);
+  }
+  const illegal = [
+    '', ' ', '-acme', '_acme', '.acme', 'acme-', 'acme_', 'acme.', 'ac me', 'acme/',
+    'acme/x', '@acme', 'acme!', '中文', null, undefined,
+  ];
+  for (const name of illegal) {
+    assert.equal(isOrgName(name), false, `${JSON.stringify(name)} 应判为非法`);
+  }
+});
+
+test('组织名带句点时不会被当成域名剥掉', () => {
+  // 这是「组织名丢失」的原始缺陷：`acme.com/` 被当成 域名/path 整个剥掉，
+  // 列表里只剩下仓库名 gateway，选出来的组织根本不存在。
+  assert.equal(parseRepo('acme.com/gateway'), 'acme.com/gateway');
+  assert.equal(parseRepo('my-org/tools'), 'my-org/tools');
+  assert.equal(parseRepo('my_org/x'), 'my_org/x');
+  // 带协议的地址仍要剥掉真正的主机名
+  assert.equal(parseRepo('https://cnb.cool/acme.com/gateway'), 'acme.com/gateway');
+  assert.equal(parseRepo('git@cnb.cool:acme.com/gateway.git'), 'acme.com/gateway');
+  // 裸写法下「主机/组织/仓库」三段仍然剥主机
+  assert.equal(parseRepo('cnb.cool/acme/gateway'), 'acme/gateway');
+});
+
+test('orgOf 只认合法首段，非法时不编造组织名', () => {
+  assert.equal(orgOf('acme.com/gateway'), 'acme.com');
+  assert.equal(orgOf('my-org/tools'), 'my-org');
+  assert.equal(orgOf('acme'), 'acme');
+  assert.equal(orgOf(''), '');
+  assert.equal(orgOf('-bad/x'), '');
+  assert.equal(orgOf(null), '');
+});
+
+test('parseRepo 残留边界：只有组织、或尾部子路径', () => {
+  // 只有组织没有仓库：保留组织名，不要降级成裸名
+  assert.equal(parseRepo('acme/'), 'acme');
+  assert.equal(parseRepo('acme.com/'), 'acme.com');
+  // 尾部的树页面路径要截掉
+  assert.equal(parseRepo('acme/gw/-/tree/main'), 'acme/gw');
+  assert.equal(parseRepo('https://cnb.cool/acme.com/gw/-/tree/main'), 'acme.com/gw');
 });

@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   consumption,
+  monthPeriod,
   describeBonus,
   noticeVars,
   renderNotice,
@@ -219,4 +220,55 @@ test('提醒变量：拿不到额度时返回 null', () => {
   assert.equal(noticeVars({ ledger: null }), null);
   assert.equal(noticeVars({ ledger: { credit: null } }), null);
   assert.equal(noticeVars({ ledger: led({ total: 0, used: 0, frozen: 0, bonus: null, scale: 1000 }) }), null);
+});
+
+test('总额字段是 null 时算「缺失」，不能当成 0 而误判额度用尽', async () => {
+  // 回归：`Number({total:null})` 是 0，导致 total=0/remain=0 → isExhausted=true
+  // → 拦住本可用的工作区，违背「查不到就放行」的设计。
+  assert.equal(toNumber({ total: null }), null);
+  assert.equal(toNumber({ total: '' }), null);
+  assert.equal(toNumber({ total: undefined }), null);
+  // 真正的 0 仍要保留
+  assert.equal(toNumber({ total: 0 }), 0);
+
+  const ledger = settleQuota({
+    quota: { credit_in_milli: { total: null } },
+    volume: { credit_in_milli: 0 },
+    special: null,
+  }, []);
+  assert.equal(ledger.credit, undefined, '总额缺失时不生成额度账本');
+  assert.equal(isExhausted(ledger.credit), false, '不该被判为额度用尽');
+});
+
+test('提醒文案的百分比钳在 0–100，与进度条一致', async () => {
+  // 回归：上游结算延迟时报 consumed > total，percent 会写成 102.92%，
+  // 和进度条上限 100% 自相矛盾。
+  const vars = noticeVars({ ledger: { credit: { total: 100, used: 100, frozen: 5, remain: 0 } } });
+  assert.equal(Number(vars.percent) <= 100, true, `百分比不该超过 100，实际 ${vars.percent}`);
+  assert.equal(Number(vars.percent) >= 0, true);
+});
+
+test('monthPeriod：按北京时间自然月算重置时刻与剩余天数', () => {
+  // 2026-12-09 22:50 北京时间
+  const now = Date.parse('2026-12-09T22:50:00+08:00');
+  const p = monthPeriod(now);
+  // 下次重置 = 2027-01-01T00:00:00+08:00 = 2026-12-31T16:00:00Z
+  assert.equal(p.resetAt, '2026-12-31T16:00:00.000Z');
+  // 距 12-09 22:50 到 01-01 00:00 约 22 天 1 小时 → 向上取整 23 天
+  assert.equal(p.daysLeft, 22, '按自然日：12-09 距月末 22 天');
+  assert.ok(p.msLeft > 0);
+});
+
+test('monthPeriod：月初/月末边界', () => {
+  const firstDay = monthPeriod(Date.parse('2026-03-01T00:00:00+08:00'));
+  assert.equal(firstDay.resetAt, '2026-03-31T16:00:00.000Z', '3 月应重置到 4-01 00:00 +08');
+  const lastMoment = monthPeriod(Date.parse('2026-03-31T23:59:00+08:00'));
+  assert.equal(lastMoment.daysLeft, 0, '月末当天为 0 天');
+});
+
+test('formatAmount：非有限值回退空串（不显示 NaN/Infinity）', () => {
+  assert.equal(formatAmount('abc'), '');
+  assert.equal(formatAmount(Infinity), '');
+  assert.equal(formatAmount(NaN), '');
+  assert.equal(formatAmount(12.34), '12.3');
 });

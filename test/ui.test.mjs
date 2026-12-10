@@ -137,7 +137,9 @@ function loadBundle(fetchImpl, docOverride) {
 }
 
 /** Mount one registration id against a fake context. */
-function mount(id, { React, fetchImpl, formValue, writable = true, document: doc } = {}) {
+function mount(id, {
+  React, fetchImpl, formValue, writable = true, document: doc, configForms, layout,
+} = {}) {
   const writes = [];
   const form = {
     getSnapshot: () => ({
@@ -157,16 +159,33 @@ function mount(id, { React, fetchImpl, formValue, writable = true, document: doc
 
   const owners = [];
   const registered = [];
-  reg3.apply({
+  // 真实 Cordis 的 Context 是个 Proxy：访问**没有 inject** 的服务属性会抛
+  // `cannot get property "x" without inject`。以前这里是普通对象，插件即使
+  // 误用 `ctx.configForms` 也能跑通，把 bug 藏住了（真实环境里会整个插件不激活）。
+  // 现在照 Cordis 的行为建模：只有 target 上有的属性可读，其余一律抛错；
+  // 服务一律走 ctx.get()。
+  const navCalls = [];
+  const provided = {
+    ...(layout === null ? {} : { layout: layout ?? { selectPanel: () => {} } }),
+    ...(configForms === null ? {} : { configForms: configForms ?? { get: () => form } }),
+    // 插件管理器暴露的导航服务；openBundle(包名) 打开某插件详情页
+    pluginNavigation: { openList: () => {}, openBundle: (name) => navCalls.push(name) },
+  };
+  const base = {
     effect: (fn) => { fn(); return () => {}; },
-    configForms: { get: () => form },
-    // 面板切换服务：DSH 里是 ctx.layout.selectPanel；缺它时按钮应保持原地不白屏
-    get: (name) => (name === 'layout' ? { selectPanel: () => {} } : undefined),
+    get: (name) => provided[name],
     slots: {
       inject: (owner, cb) => { owners.push(owner); return cb(); },
       register: (options, component) => { registered.push({ options, component }); return () => {}; },
     },
+  };
+  const ctx = new Proxy(base, {
+    get(target, prop, recv) {
+      if (prop in target) return Reflect.get(target, prop, recv);
+      throw new Error(`cannot get property "${String(prop)}" without inject`);
+    },
   });
+  reg3.apply(ctx);
   // 两条注册分别属于两个槽位，测试要的是其中一个
   const pick = (slotName) => registered.find((row) => row.options.name === slotName);
   const formEntry = pick('plugins.bundle.config');
@@ -178,7 +197,9 @@ function mount(id, { React, fetchImpl, formValue, writable = true, document: doc
     form,
     component: formEntry?.component,
     options: formEntry?.options,
-    panel: panelEntry?.component,
+    navCalls,
+    // 状态面板现在随配置表单渲染；configForms 缺失（旧版）时才退回 detail.section。
+    panel: panelEntry ? panelEntry.component : (() => formEntry?.component({ view: 'status' })),
   };
 }
 
@@ -194,10 +215,12 @@ function mount(id, { React, fetchImpl, formValue, writable = true, document: doc
  */
 function openPanel(rt, panel) {
   const view = panel({ subject: { kind: 'bundle', pkg: { name: 'dsh-cnb2api' } } });
-  const first = rt.render(view.type, view.props);
-  const toggle = nodesOf(flatten(first, rt), ['button'])
-    .find((node) => String(node.props.className || '').includes('cnb2api-btn-icon'));
-  if (toggle && typeof toggle.props.onClick === 'function') toggle.props.onClick();
+  // 面板默认展开（表格默认可见）；「具体账号明细」默认折叠，点开它让账号卡片可见。
+  rt.render(view.type, view.props);
+  const tree = flatten(rt.render(view.type, view.props), rt);
+  const accToggle = nodesOf(tree, ['button'])
+    .find((node) => String(node.props.className || '').includes('cnb2api-accounts-toggle'));
+  if (accToggle && typeof accToggle.props.onClick === 'function') accToggle.props.onClick();
   return rt.render(view.type, view.props);
 }
 
@@ -288,22 +311,21 @@ test('状态面板不在对话区', () => {
   }
 });
 
-test('状态面板只对自己的插件页渲染', () => {
+test('工作区状态面板随配置表单渲染（在「包含的组件」之前，不再单独占详情页）', () => {
   const rt = runtime();
-  const { panel } = mount('dsh-cnb2api', { React: rt.React });
-  assert.ok(panel({ subject: { kind: 'bundle', pkg: { name: 'dsh-cnb2api' } } }) !== null);
-  assert.ok(panel({ subject: { kind: 'row', pkg: { name: 'dsh-cnb2api' }, row: { rowId: 'cnb2api' } } }) !== null);
-  assert.equal(panel({ subject: { kind: 'bundle', pkg: { name: 'other-plugin' } } }), null);
-  assert.equal(panel({ subject: { kind: 'item', id: 'x' } }), null);
-  assert.equal(panel({}), null);
+  const { component } = mount('dsh-cnb2api', { React: rt.React });
+  // 配置表单插槽 view='status' 返回状态面板本身；view='page' 里也应包含它
+  assert.ok(component({ view: 'status' }) !== null, '状态面板可独立渲染');
+  const page = component({ view: 'page' });
+  const text = JSON.stringify(flatten(rt.render(page.type, page.props), rt));
+  assert.match(text, /工作区状态|Workspace status|读取配置中|还没有账号/, '配置表单页内含工作区状态');
 });
 
-test('界面只注册三处：详情页配置、详情页区块、悬浮球', () => {
+test('界面只注册两处：详情页配置（含工作区状态）、悬浮球', () => {
   const rt = runtime();
   const { owners } = mount('dsh-cnb2api', { React: rt.React });
   assert.deepEqual(owners.sort(), [
     'plugins.bundle.config',
-    'plugins.detail.section',
     'shell.overlay',
   ]);
 });
@@ -313,6 +335,26 @@ test('不注册行配置与头部按钮：设置只在详情页一处', () => {
   const { owners } = mount('dsh-cnb2api', { React: rt.React });
   assert.ok(!owners.includes('plugins.row.config'), '组件行不该是可点的设置入口');
   assert.ok(!owners.includes('plugins.detail.actions'), '详情页已有表单，不需要额外按钮');
+});
+
+test('没有 configForms 的旧版 DSH 上仍能加载，只是不注册配置表单', () => {
+  // 回归：`configForms` 是 DSH ≥ 0.1.7-rc.1 才有的服务。以前它挂在 inject 里，
+  // 旧版本会让整个客户端插件不激活 —— 状态面板和悬浮球一起消失。
+  const rt = runtime();
+  const { owners, registered } = mount('dsh-cnb2api', { React: rt.React, configForms: null });
+  assert.ok(!owners.includes('plugins.bundle.config'), '没有服务时不注册配置表单');
+  assert.ok(owners.includes('plugins.detail.section'), '状态面板应照常注册');
+  assert.ok(owners.includes('shell.overlay'), '悬浮球应照常注册');
+  assert.equal(registered.filter((row) => row.options.name === 'plugins.bundle.config').length, 0);
+});
+
+test('客户端 inject 不再硬依赖 configForms（旧版 DSH 兼容）', () => {
+  const rt = runtime();
+  const reg = loadBundle(undefined, undefined).find((row) => row.id === 'dsh-cnb2api');
+  const spec = reg.factory((s) => { if (s === 'react') return rt.React; throw new Error(`unexpected require ${s}`); });
+  // 沙箱里的数组是另一个 realm 的 Array，deepEqual 会判不等，逐项比对字符串
+  assert.equal(spec.inject.length, 1, 'configForms 缺失时不该阻止激活');
+  assert.equal(spec.inject[0], 'slots');
 });
 
 test('悬浮球挂在 shell.overlay（全窗口浮层），不在对话区', () => {
@@ -625,7 +667,7 @@ test('状态面板：有账号时逐个列出并给出徽标', async () => {
   assert.match(text, /无额/, '不可用的账号要有徽标');
   // 进度条：标签、数值、百分比各自是节点
   assert.match(text, /AI credits/);
-  assert.match(text, /"400 \/ 1200 cr"/);
+  assert.match(text, /"400 \/ 1,200 cr"/, "千分位统一为 formatNum");
   assert.match(text, /"33\.30%"/, '百分比保留两位小数');
   // 赠送额度已计入 total，再单列一行会让人算不清楚
   assert.equal(/天才程序员专属特权/.test(text), false, '不再显示赠送注记');
@@ -1120,52 +1162,36 @@ test('监听地址只有本机与局域网两种，没有 IPv6 选项', () => {
   assert.deepEqual(values, ['0.0.0.0', '127.0.0.1'], `实际选项：${values.join(',')}`);
 });
 
-test('状态面板：监听局域网时列出局域网基址（baseUrl + lan）', async () => {
+test('配置表单：监听局域网时列出本机与局域网基址', async () => {
   const rt = runtime();
   const payload = {
-    configured: true,
-    accounts: [],
-    gateway: {
-      listening: true,
-      host: '0.0.0.0',
-      port: 41729,
-      baseUrl: 'http://127.0.0.1:41729/v1',
-      lan: ['http://192.168.1.20:41729/v1'],
-      lanOnly: true,
-      key: 'sk-cnb-test',
-      requests: 0,
-      published: { state: 'published', route: 'cnb-gateway' },
-    },
+    configured: true, locale: 'zh', accounts: [],
+    gateway: { listening: true, host: '0.0.0.0', port: 41729, baseUrl: 'http://127.0.0.1:41729/v1', lan: ['http://192.168.1.20:41729/v1'], lanOnly: true, key: 'k', requests: 0 },
+    published: { state: 'published', route: 'cnb-gateway' },
   };
-  const { panel } = mount('dsh-cnb2api', {
-    React: rt.React,
-    fetchImpl: async () => ({ ok: true, json: async () => payload }),
-  });
-  const view = panel({ subject: { kind: 'bundle', pkg: { name: 'dsh-cnb2api' } } });
-  rt.render(view.type, view.props);
+  const { component } = mount('dsh-cnb2api', { React: rt.React, formValue: SAMPLE, fetchImpl: async () => ({ ok: true, json: async () => payload }) });
+  const page = rt.render(component, { view: 'page' });
+  rt.render(page.type, page.props);
   await new Promise((resolve) => { setTimeout(resolve, 20); });
-  const text = JSON.stringify(flatten(openPanel(rt, panel), rt));
+  const text = JSON.stringify(flatten(rt.render(page.type, page.props), rt));
   assert.match(text, /http:\/\/127\.0\.0\.1:41729\/v1/, '要显示本机基址');
   assert.match(text, /http:\/\/192\.168\.1\.20:41729\/v1/, '要显示局域网基址（完整 URL）');
   assert.equal(/http:\/\/http/.test(text), false, '不能再拼一层协议（lan 已是完整基址）');
-  assert.match(text, /局域网/, '要有「局域网」标签');
 });
 
-test('状态面板：监听 127.0.0.1 时不列局域网基址', async () => {
+test('配置表单：仅回环时不列局域网基址（lanOnly=false 时忽略 lan）', async () => {
   const rt = runtime();
   const payload = {
-    configured: true, accounts: [],
-    gateway: { listening: true, host: '127.0.0.1', port: 41729, baseUrl: 'http://127.0.0.1:41729/v1', lan: [], lanOnly: false, key: 'k', requests: 0 },
+    configured: true, locale: 'zh', accounts: [],
+    gateway: { listening: true, host: '127.0.0.1', port: 41729, baseUrl: 'http://127.0.0.1:41729/v1', lan: ['http://192.168.9.9:41729/v1'], lanOnly: false, key: 'k', requests: 0 },
   };
-  const { panel } = mount('dsh-cnb2api', {
-    React: rt.React, fetchImpl: async () => ({ ok: true, json: async () => payload }),
-  });
-  const view = panel({ subject: { kind: 'bundle', pkg: { name: 'dsh-cnb2api' } } });
-  rt.render(view.type, view.props);
+  const { component } = mount('dsh-cnb2api', { React: rt.React, formValue: SAMPLE, fetchImpl: async () => ({ ok: true, json: async () => payload }) });
+  const page = rt.render(component, { view: 'page' });
+  rt.render(page.type, page.props);
   await new Promise((resolve) => { setTimeout(resolve, 20); });
-  const text = JSON.stringify(flatten(rt.render(view.type, view.props), rt));
+  const text = JSON.stringify(flatten(rt.render(page.type, page.props), rt));
   assert.match(text, /127\.0\.0\.1:41729\/v1/);
-  assert.equal(/局域网/.test(text), false, '仅回环时不该出现局域网行');
+  assert.equal(/192\.168\.9\.9/.test(text), false, 'lanOnly=false 时不列局域网地址');
 });
 
 test('语言跟随配置：status.locale=en 时面板显示英文', async () => {
@@ -1184,41 +1210,20 @@ test('语言跟随配置：status.locale=en 时面板显示英文', async () => 
   assert.match(text, /Workspace status/, '英文环境下标题应为英文');
 });
 
-test('状态面板：网关未监听时强制展开，不把报错收起来', async () => {
+test('网关未监听时，配置表单的「网关」组说明未在监听', async () => {
   const rt = runtime();
   const payload = {
     configured: true, locale: 'zh', accounts: [],
     gateway: { listening: false, host: '0.0.0.0', port: 41729, baseUrl: null, lan: [], lanOnly: true, key: 'k', requests: 0 },
   };
-  const { panel } = mount('dsh-cnb2api', {
-    React: rt.React, fetchImpl: async () => ({ ok: true, json: async () => payload }),
+  const { component } = mount('dsh-cnb2api', {
+    React: rt.React, formValue: SAMPLE, fetchImpl: async () => ({ ok: true, json: async () => payload }),
   });
-  const view = panel({ subject: { kind: 'bundle', pkg: { name: 'dsh-cnb2api' } } });
-  rt.render(view.type, view.props);
+  const page = rt.render(component, { view: 'page' });
+  rt.render(page.type, page.props);
   await new Promise((resolve) => { setTimeout(resolve, 20); });
-  const text = JSON.stringify(flatten(rt.render(view.type, view.props), rt));
-  assert.match(text, /没有在监听|未监听|not listening/, '要显示网关未监听的报错');
-});
-
-test('网关未监听时，折叠按钮禁用且箭头与实际展开一致', async () => {
-  const rt = runtime();
-  const payload = {
-    configured: true, locale: 'zh', accounts: [],
-    gateway: { listening: false, host: '0.0.0.0', port: 41729, baseUrl: null, lan: [], lanOnly: true, key: 'k', requests: 0 },
-  };
-  const { panel } = mount('dsh-cnb2api', {
-    React: rt.React, fetchImpl: async () => ({ ok: true, json: async () => payload }),
-  });
-  const view = panel({ subject: { kind: 'bundle', pkg: { name: 'dsh-cnb2api' } } });
-  rt.render(view.type, view.props);
-  await new Promise((resolve) => { setTimeout(resolve, 20); });
-  const tree = flatten(rt.render(view.type, view.props), rt);
-  const toggle = collect(tree, ['button'], rt)
-    .find((b) => String(b.props.className || '').includes('cnb2api-btn-icon'));
-  assert.ok(toggle, '要有折叠按钮');
-  assert.equal(toggle.props.disabled, true, '网关未监听时折叠按钮应禁用');
-  assert.equal(toggle.props['aria-expanded'], 'true', '实际展开，aria 应为 true');
-  assert.equal(toggle.kids.join(''), '▾', '实际展开，箭头应朝下');
+  const text = JSON.stringify(flatten(rt.render(page.type, page.props), rt));
+  assert.match(text, /网关没有在监听/, '网关未监听应在配置表单的网关组提示');
 });
 
 test('取消已输入内容的新行后，保存按钮回落为不可用（dirty 重算）', () => {
@@ -1377,15 +1382,15 @@ test('WebDAV 自动备份：有开关，保存后自动上传且不自动下载'
   assert.equal(/davDownload.*onMount|restoreFromText\(body\.content\).*useEffect/.test(source), false);
 });
 
-test('工作区状态面板默认折叠（设置页不再一进来全展开）', () => {
+test('工作区状态面板默认展开（表格默认可见），具体账号明细默认折叠', () => {
   const source = fs.readFileSync(BUNDLE, 'utf8');
-  // 状态面板（StatusPanel）的 open 默认 false；悬浮球的 open 仍默认 false
   const i = source.indexOf('function StatusPanel()');
-  const block = source.slice(i, i + 900);
-  assert.match(block, /const \[open, setOpen\] = useState\(false\)/, '状态面板默认收起');
+  const block = source.slice(i, i + 1400);
+  assert.match(block, /const \[open, setOpen\] = useState\(true\)/, '面板默认展开');
+  assert.match(block, /showAccounts, setShowAccounts\] = useState\(false\)/, '具体账号明细默认折叠');
 });
 
-test('三个设置分组（余额/其它/备份）默认折叠、可展开', () => {
+test('六个设置分组全部可折叠且默认收起', () => {
   const rt = runtime();
   const { component } = mount('dsh-cnb2api', { React: rt.React, formValue: SAMPLE });
   const page = rt.render(component, { view: 'page' });
@@ -1393,17 +1398,13 @@ test('三个设置分组（余额/其它/备份）默认折叠、可展开', () 
 
   const groups = nodesOf(tree, ['div'])
     .filter((n) => String(n.props.className || '').split(/\s+/).includes('cnb2api-group'));
-  assert.equal(groups.length, 3, '应有余额/其它/备份三个可折叠分组');
+  assert.equal(groups.length, 6, '巡检/网关/路由/余额/其它/备份共六个可折叠分组');
   for (const g of groups) {
-    assert.equal(g.props['data-collapsed'], 'true', '默认折叠');
+    assert.equal(g.props['data-collapsed'], 'true', '六个分组默认都收起');
     const toggle = (g.kids || []).find((k) => k && String(k.props?.className || '').includes('cnb2api-group-toggle'));
     assert.ok(toggle, '有可点击的分组标题');
     assert.equal(toggle.props['aria-expanded'], 'false', 'aria 反映折叠态');
   }
-  // 巡检、网关两组仍直接展开（不是 cnb2api-group）
-  const text = JSON.stringify(tree);
-  assert.match(text, /巡检/);
-  assert.match(text, /网关/);
 });
 
 test('分组折叠不影响字段渲染：所有表单控件仍在（折叠只是 CSS 隐藏）', () => {
@@ -1436,3 +1437,491 @@ test('轮询收敛：共享单轮询，周期只读快照，仅首挂/刷新才 
   // probe 只在首个订阅者出现（挂载）时补一次。
   assert.match(source, /if \(subscribers\.size === 1\) read\(true\)/, '首个订阅者才补一次 probe');
 });
+
+test('配置表单：连续改令牌两次验证时，旧请求晚到不会覆盖新结果', async () => {
+  // 回归：signIn 原先没有请求序号，先发的请求后到会把新令牌的结论覆盖掉 ——
+  // 界面显示旧用户名，用户以为换好了，保存下去的是错的令牌。
+  const rt = runtime();
+  const pending = [];
+  const fetchImpl = async (input, init) => {
+    const url = new URL(typeof input === 'string' ? input : input.url, 'http://local');
+    const token = JSON.parse(init?.body || '{}').token;
+    if (url.pathname === '/cnb2api/login/token') {
+      // 每个请求挂起，由测试决定谁先回
+      return new Promise((resolve) => {
+        pending.push({ token, resolve: (v) => resolve({ ok: true, status: 200, json: async () => v }) });
+      });
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, repos: [] }) };
+  };
+  const { component } = mount('dsh-cnb2api', {
+    React: rt.React,
+    formValue: { accounts: [{ token: '', repo: '', proxyKey: '' }], checkSeconds: 120, autoStart: true, locale: 'auto' },
+    fetchImpl,
+  });
+  const page = rt.render(component, { view: 'page' });
+  const Form = page.type;
+  let tree = flatten(rt.render(Form, page.props), rt);
+
+  const input = nodesOf(tree, ['input']).find((node) => node.props.id === 'cnb2api-0-token');
+  input.props.onChange({ target: { value: 'nk-OLD' } });
+  tree = flatten(rt.render(Form, page.props), rt);
+  const signIn = () => nodesOf(tree, ['button']).find((node) => node.kids.join('') === '验证并登录').props.onClick();
+
+  const first = signIn();
+  input.props.onChange({ target: { value: 'nk-NEW' } });
+  const second = signIn();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(pending.length, 2, '应有两次在途请求');
+
+  // 新请求先回，旧请求后回
+  pending[1].resolve({ ok: true, username: 'alice-NEW', orgs: ['neworg'] });
+  await settle();
+  pending[0].resolve({ ok: true, username: 'alice-OLD', orgs: ['oldorg'] });
+  await Promise.allSettled([first, second]);
+  await settle();
+
+  tree = flatten(rt.render(Form, page.props), rt);
+  const orgSelect = nodesOf(tree, ['select']).find((node) => node.props.id === 'cnb2api-0-org');
+  const values = orgSelect ? orgSelect.kids.filter((k) => k && k.type === 'option').map((k) => k.props.value) : [];
+  assert.ok(values.includes('neworg'), `组织应来自新令牌，实际：${JSON.stringify(values)}`);
+  assert.equal(values.includes('oldorg'), false, '旧请求晚到不该覆盖新结果');
+});
+
+test('配置表单：Host 返回 null 体时不崩溃，仍显示可读的失败原因', async () => {
+  // 回归：`response.json()` 遇到字面量 null 会成功返回 null（catch 不触发），
+  // 而代码里到处写 `body.reason`，于是把 TypeError 当错误文案显示。
+  const rt = runtime();
+  const { component } = mount('dsh-cnb2api', {
+    React: rt.React,
+    formValue: { accounts: [{ token: '', repo: '', proxyKey: '' }], checkSeconds: 120, autoStart: true, locale: 'auto' },
+    fetchImpl: async () => ({ ok: false, status: 401, json: async () => null }),
+  });
+  const page = rt.render(component, { view: 'page' });
+  const Form = page.type;
+  let tree = flatten(rt.render(Form, page.props), rt);
+  const input = nodesOf(tree, ['input']).find((node) => node.props.id === 'cnb2api-0-token');
+  input.props.onChange({ target: { value: 'nk-bad' } });
+  tree = flatten(rt.render(Form, page.props), rt);
+  const signIn = nodesOf(tree, ['button']).find((node) => node.kids.join('') === '验证并登录');
+  await signIn.props.onClick();
+  await settle();
+
+  tree = flatten(rt.render(Form, page.props), rt);
+  const text = JSON.stringify(tree);
+  assert.equal(/Cannot read properties of null/.test(text), false, '不该把 TypeError 当文案');
+  assert.match(text, /令牌/, '应显示令牌相关的失败提示');
+});
+
+test('保底线设为 0、网关端口设为 0 时不被改写回默认值', async () => {
+  // 回归：`Number(x) || fallback` 会把合法的 0 吞成默认值 —— 用户把保底线设成 0
+  // （README 明写「0 表示不设保底」）或端口设成 0（内核分配），存一次配置就丢了。
+  const rt = runtime();
+  const value = {
+    accounts: [],
+    checkSeconds: 120,
+    autoStart: true,
+    locale: 'auto',
+    gatewayPort: 0,
+    lowCreditPercent: 0,
+    creditFloorPercent: 0,
+    models: 'm',
+  };
+  const { component } = mount('dsh-cnb2api', { React: rt.React, formValue: value });
+  const page = rt.render(component, { view: 'page' });
+  const tree = flatten(rt.render(page.type, page.props), rt);
+  const inputs = nodesOf(tree, ['input']);
+  const byId = (id) => inputs.find((node) => node.props.id === id);
+
+  assert.equal(String(byId('cnb2api-floor')?.props?.value), '0', '保底线 0 应原样显示');
+  assert.equal(String(byId('cnb2api-gwport')?.props?.value), '0', '网关端口 0 应原样显示');
+  assert.equal(String(byId('cnb2api-low')?.props?.value), '0', '警戒线 0 应原样显示');
+});
+
+test('没有 layout 服务时点悬浮球不崩溃（只用 ctx.get 读服务）', () => {
+  // 回归：`ctx.get?.('layout') ?? ctx.layout` —— 缺 layout 时兜底那半访问
+  // ctx.layout 会抛 `cannot get property "layout" without inject`（Cordis 是 Proxy）。
+  const rt = runtime();
+  const { registered } = mount('dsh-cnb2api', { React: rt.React, layout: null });
+  const entry = registered.find((row) => row.options.name === 'shell.overlay');
+  const element = entry.component();
+  const tree = rt.render(element.type, element.props);
+  const button = nodesOf(flatten(tree, rt), ['button'])
+    .find((node) => node.props['aria-label']);
+  assert.ok(button, '应能渲染出球按钮');
+  // 点开详情：缺 layout 时只应打日志、保持原地，绝不能抛错
+  assert.doesNotThrow(() => button.props.onClick?.());
+});
+
+test('警戒线/保底线设为 0 不判非法（后端 0 = 不提醒/不设保底）', () => {
+  const rt = runtime();
+  const value = {
+    accounts: [], checkSeconds: 120, autoStart: true, locale: 'auto',
+    gatewayPort: 41729, lowCreditPercent: 0, creditFloorPercent: 0, models: 'm',
+  };
+  const { component } = mount('dsh-cnb2api', { React: rt.React, formValue: value });
+  const page = rt.render(component, { view: 'page' });
+  const tree = flatten(rt.render(page.type, page.props), rt);
+  const low = nodesOf(tree, ['input']).find((n) => n.props.id === 'cnb2api-low');
+  const floor = nodesOf(tree, ['input']).find((n) => n.props.id === 'cnb2api-floor');
+  assert.equal(low.props['aria-invalid'], undefined, '警戒线 0 不该标非法');
+  assert.equal(floor.props['aria-invalid'], undefined, '保底线 0 不该标非法');
+});
+
+test('配置表单：验证通过但缺权限时显示警示并列出缺失 scope', async () => {
+  const rt = runtime();
+  const fetchImpl = async (input) => {
+    const u = new URL(typeof input === 'string' ? input : input.url, 'http://local');
+    if (u.pathname === '/cnb2api/login/token') {
+      return { ok: true, status: 200, json: async () => ({ ok: true, username: 'alice', orgs: ['acme'], permissions: { missing: ['account-engage:r'] } }) };
+    }
+    if (u.pathname === '/cnb2api/login/repos') {
+      return { ok: true, status: 200, json: async () => ({ ok: true, repos: [] }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ configured: false, accounts: [] }) };
+  };
+  const { component } = mount('dsh-cnb2api', {
+    React: rt.React,
+    formValue: { accounts: [{ token: '', repo: '', proxyKey: '' }], checkSeconds: 120, autoStart: true, locale: 'auto' },
+    fetchImpl,
+  });
+  const page = rt.render(component, { view: 'page' });
+  const Form = page.type;
+  let tree = flatten(rt.render(Form, page.props), rt);
+  const input = nodesOf(tree, ['input']).find((n) => n.props.id === 'cnb2api-0-token');
+  input.props.onChange({ target: { value: 'nk-ok' } });
+  tree = flatten(rt.render(Form, page.props), rt);
+  const signIn = nodesOf(tree, ['button']).find((n) => n.kids.join('') === '验证并登录');
+  await signIn.props.onClick();
+  await settle();
+  tree = flatten(rt.render(Form, page.props), rt);
+  const text = JSON.stringify(tree);
+  assert.match(text, /account-engage:r/, '应列出缺失的 scope');
+  assert.match(text, /权限/, '应显示权限相关提示');
+});
+
+test('验证发现缺必需权限：显示权限表格，并阻止保存', async () => {
+  const rt = runtime();
+  const fetchImpl = async (input) => {
+    const u = new URL(typeof input === 'string' ? input : input.url, 'http://local');
+    if (u.pathname === '/cnb2api/login/token') {
+      return { ok: true, status: 200, json: async () => ({
+        ok: true, username: 'alice', orgs: ['acme'],
+        permissions: { checked: ['group-resource:r'], missing: ['account-engage:r'] },
+      }) };
+    }
+    if (u.pathname === '/cnb2api/login/repos') return { ok: true, status: 200, json: async () => ({ ok: true, repos: [] }) };
+    return { ok: true, status: 200, json: async () => ({ configured: false, accounts: [] }) };
+  };
+  const { component } = mount('dsh-cnb2api', {
+    React: rt.React,
+    formValue: { accounts: [{ token: '', repo: '', proxyKey: '' }], checkSeconds: 120, autoStart: true, locale: 'auto' },
+    fetchImpl,
+  });
+  const page = rt.render(component, { view: 'page' });
+  const Form = page.type;
+  let tree = flatten(rt.render(Form, page.props), rt);
+  const input = nodesOf(tree, ['input']).find((n) => n.props.id === 'cnb2api-0-token');
+  input.props.onChange({ target: { value: 'nk-ok' } });
+  tree = flatten(rt.render(Form, page.props), rt);
+  await nodesOf(tree, ['button']).find((n) => n.kids.join('') === '验证并登录').props.onClick();
+  await settle();
+  tree = flatten(rt.render(Form, page.props), rt);
+  const text = JSON.stringify(tree);
+
+  // 表格列出原始 scope 名称、状态、说明
+  assert.match(text, /account-engage:r/, '应显示原始 scope 名');
+  assert.match(text, /缺失/, '应显示「缺失」状态');
+  assert.match(text, /待仓库校验/, '未探测的权限应标「待仓库校验」');
+  // 保存被阻止，且提示是权限相关的
+  assert.match(text, /缺少必需权限/, '应给出权限导致无法保存的提示');
+  const save = nodesOf(tree, ['button']).find((n) => n.kids.join('') === '保存');
+  assert.equal(save.props.disabled, true, '缺必需权限时保存应被禁用');
+});
+
+test('仅缺可选权限（group-resource:r）不阻止保存，只提示', async () => {
+  const rt = runtime();
+  const fetchImpl = async (input) => {
+    const u = new URL(typeof input === 'string' ? input : input.url, 'http://local');
+    if (u.pathname === '/cnb2api/login/token') {
+      return { ok: true, status: 200, json: async () => ({
+        ok: true, username: 'alice', orgs: ['acme'],
+        permissions: { checked: ['account-engage:r'], missing: ['group-resource:r'] },
+      }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, repos: [] }) };
+  };
+  const { component } = mount('dsh-cnb2api', {
+    React: rt.React,
+    formValue: { accounts: [{ token: '', repo: '', proxyKey: '' }], checkSeconds: 120, autoStart: true, locale: 'auto' },
+    fetchImpl,
+  });
+  const page = rt.render(component, { view: 'page' });
+  const Form = page.type;
+  let tree = flatten(rt.render(Form, page.props), rt);
+  nodesOf(tree, ['input']).find((n) => n.props.id === 'cnb2api-0-token').props.onChange({ target: { value: 'nk-ok' } });
+  tree = flatten(rt.render(Form, page.props), rt);
+  await nodesOf(tree, ['button']).find((n) => n.kids.join('') === '验证并登录').props.onClick();
+  await settle();
+  tree = flatten(rt.render(Form, page.props), rt);
+  const text = JSON.stringify(tree);
+  assert.match(text, /group-resource:r/, '应提示可选权限缺失');
+  assert.equal(/缺少必需权限/.test(text), false, '可选权限缺失不应给出「缺少必需权限」的阻止提示');
+});
+
+test('配置表单并入网关运行状态：显示基址与发布状态', async () => {
+  const rt = runtime();
+  const payload = {
+    configured: true, locale: 'zh', accounts: [],
+    gateway: { listening: true, host: '0.0.0.0', port: 41729, baseUrl: 'http://127.0.0.1:41729/v1', lan: [], lanOnly: true, key: 'k', requests: 9 },
+    published: { state: 'published', route: 'cnb-gateway' },
+  };
+  const { component } = mount('dsh-cnb2api', {
+    React: rt.React, formValue: SAMPLE, fetchImpl: async () => ({ ok: true, json: async () => payload }),
+  });
+  const page = rt.render(component, { view: 'page' });
+  rt.render(page.type, page.props);
+  await new Promise((resolve) => { setTimeout(resolve, 20); });
+  const text = JSON.stringify(flatten(rt.render(page.type, page.props), rt));
+  assert.match(text, /127\.0\.0\.1:41729/, '配置表单里显示网关基址');
+  assert.match(text, /当前运行状态/, '有网关运行状态小节');
+});
+
+test('填写令牌前就显示权限表（待验证），作为生成令牌的引导', () => {
+  const rt = runtime();
+  const { component } = mount('dsh-cnb2api', {
+    React: rt.React,
+    formValue: { accounts: [{ token: '', repo: '', proxyKey: '' }], checkSeconds: 120, autoStart: true, locale: 'zh' },
+  });
+  const page = rt.render(component, { view: 'page' });
+  const text = JSON.stringify(flatten(rt.render(page.type, page.props), rt));
+  assert.match(text, /待验证/, '未验证时权限项应显示「待验证」');
+  assert.match(text, /account-engage:r/, '应列出原始 scope');
+  assert.match(text, /repo-cnb-trigger:r/, '应列出原始 scope');
+  assert.match(text, /生成 CNB 访问令牌时/, '应有「生成令牌时勾选哪些权限」的引导语');
+});
+
+test('改了令牌但未重新验证时，禁止保存并提示先验证', () => {
+  const rt = runtime();
+  const { component } = mount('dsh-cnb2api', { React: rt.React, formValue: SAMPLE });
+  const page = rt.render(component, { view: 'page' });
+  let tree = rt.render(page.type, page.props);
+  collect(tree, ['button'], rt).find((b) => b.kids.join('') === '添加账号').props.onClick();
+  tree = rt.render(page.type, page.props);
+  const tokenInputs = collect(tree, ['input'], rt).filter((n) => /-token$/.test(String(n.props.id || '')));
+  tokenInputs[tokenInputs.length - 1].props.onChange({ target: { value: 'nk-new' } });
+  tree = rt.render(page.type, page.props);
+  const text = JSON.stringify(tree);
+  assert.match(text, /尚未验证/, '应提示先验证令牌');
+  const save = collect(tree, ['button'], rt).find((b) => b.kids.join('') === '保存');
+  assert.equal(save.props.disabled, true, '未验证令牌不得保存');
+});
+
+test('选定仓库后校验仓库级权限并更新表格为已具备', async () => {
+  const rt = runtime();
+  const fetchImpl = async (input) => {
+    const u = new URL(typeof input === 'string' ? input : input.url, 'http://local');
+    if (u.pathname === '/cnb2api/login/repo-scopes') {
+      return { ok: true, status: 200, json: async () => ({ ok: true, checked: ['repo-cnb-trigger:r', 'repo-cnb-detail:r'], missing: [] }) };
+    }
+    if (u.pathname === '/cnb2api/login/repos') {
+      return { ok: true, status: 200, json: async () => ({ ok: true, repos: [{ repo: 'acme/gateway', running: true }] }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ configured: false, accounts: [] }) };
+  };
+  const { component } = mount('dsh-cnb2api', { React: rt.React, formValue: SAMPLE, fetchImpl });
+  const page = rt.render(component, { view: 'page' });
+  let tree = flatten(rt.render(page.type, page.props), rt);
+  for (const btn of nodesOf(tree, ['button']).filter((b) => String(b.props.className || '').includes('cnb2api-chevron'))) {
+    btn.props.onClick?.();
+  }
+  tree = flatten(rt.render(page.type, page.props), rt);
+  const repoSelect = nodesOf(tree, ['select']).find((n) => /^cnb2api-\d+-repo$/.test(String(n.props.id || '')));
+  assert.ok(repoSelect, '仓库下拉存在');
+  await repoSelect.props.onChange({ target: { value: 'acme/gateway' } });
+  await settle();
+  tree = flatten(rt.render(page.type, page.props), rt);
+  const text = JSON.stringify(tree);
+  assert.match(text, /repo-cnb-trigger:r/);
+  assert.ok((text.match(/已具备/g) || []).length >= 2, '仓库级权限应更新为已具备');
+});
+
+test('悬浮球「打开插件页」打开的是本插件详情页（pluginNavigation.openBundle）', () => {
+  const rt = runtime();
+  const { registered, navCalls } = mount('dsh-cnb2api', { React: rt.React });
+  const element = registered.find((row) => row.options.name === 'shell.overlay').component();
+  assert.equal(typeof element.props.onOpen, 'function', '悬浮球应有 onOpen 回调');
+  element.props.onOpen();
+  assert.deepEqual(navCalls, ['dsh-cnb2api'], '应调用 openBundle 并传入本包名，而不是只切插件列表');
+});
+
+test('路由分组：可选择账号策略并保存到配置', async () => {
+  const rt = runtime();
+  const { component, writes } = mount('dsh-cnb2api', { React: rt.React, formValue: SAMPLE });
+  const page = rt.render(component, { view: 'page' });
+  let tree = rt.render(page.type, page.props);
+  const routing = collect(tree, ['select'], rt).find((n) => n.props.id === 'cnb2api-routing');
+  assert.ok(routing, '应有路由策略下拉');
+  assert.deepEqual((routing.kids || []).map((o) => o.props.value), ['credit', 'order', 'roundRobin']);
+  routing.props.onChange({ target: { value: 'roundRobin' } });
+  tree = rt.render(page.type, page.props);
+  const save = collect(tree, ['button'], rt).find((b) => b.kids.join('') === '保存');
+  await save.props.onClick();
+  const byPath = Object.fromEntries(writes[0].map((op) => [op.path.join('.'), op.value]));
+  assert.equal(byPath.routing, 'roundRobin');
+  assert.equal(byPath.onRateLimit, 'switch');
+});
+
+test('状态面板：有 period 时显示「本月 … 重置」提示', async () => {
+  const rt = runtime();
+  const payload = {
+    configured: true, locale: 'zh', accounts: [],
+    period: { resetAt: '2026-12-31T16:00:00.000Z', daysLeft: 23 },
+  };
+  const { panel } = mount('dsh-cnb2api', { React: rt.React, fetchImpl: async () => ({ ok: true, json: async () => payload }) });
+  const view = panel({ subject: { kind: 'bundle', pkg: { name: 'dsh-cnb2api' } } });
+  rt.render(view.type, view.props);
+  await new Promise((r) => setTimeout(r, 20));
+  const text = JSON.stringify(flatten(openPanel(rt, panel), rt));
+  assert.match(text, /12-31/, '显示重置日期');
+  assert.match(text, /重置/, '显示重置字样');
+});
+
+test('保存：仓库必须是 org/repo（只选组织、没选仓库时禁止保存）', () => {
+  const rt = runtime();
+  const { component } = mount('dsh-cnb2api', {
+    React: rt.React,
+    formValue: { accounts: [{ token: 'nk', repo: 'acme', proxyKey: 'sk' }], checkSeconds: 120, autoStart: true, locale: 'zh' },
+  });
+  const page = rt.render(component, { view: 'page' });
+  const tree = rt.render(page.type, page.props);
+  const save = collect(tree, ['button'], rt).find((b) => b.kids.join('') === '保存');
+  assert.equal(save.props.disabled, true, 'repo 不含 / 视为未选仓库，应禁止保存');
+});
+
+test('已保存账号：仓库下拉回显当前仓库（即使列表尚未加载）', () => {
+  const rt = runtime();
+  const { component } = mount('dsh-cnb2api', { React: rt.React, formValue: SAMPLE });
+  const page = rt.render(component, { view: 'page' });
+  let tree = flatten(rt.render(page.type, page.props), rt);
+  for (const b of nodesOf(tree, ['button']).filter((x) => String(x.props.className || '').includes('cnb2api-chevron'))) {
+    b.props.onClick?.();
+  }
+  tree = flatten(rt.render(page.type, page.props), rt);
+  const repoSelect = nodesOf(tree, ['select']).find((n) => /^cnb2api-\d+-repo$/.test(String(n.props.id || '')));
+  assert.ok(repoSelect, '仓库下拉存在');
+  const vals = (repoSelect.kids || []).map((o) => o.props.value);
+  assert.ok(vals.includes('acme/gateway'), '当前仓库应作为选项回显，而不是看起来“未选”');
+});
+
+test('用量趋势：账号有 series 时渲染趋势线并显示日均/预计可用', async () => {
+  const rt = runtime();
+  const payload = {
+    configured: true, locale: 'zh',
+    accounts: [{
+      label: 'alice | acme/gw', state: 'ready', badge: 'ok', action: 'none', usable: true,
+      credit: {
+        total: 1166, used: 400, remain: 766, frozen: 0, consumed: 400, percent: 34.3, exhausted: false,
+        series: [{ t: 1, p: 10 }, { t: 2, p: 22 }, { t: 3, p: 34.3 }], perDay: 12.5, etaDays: 61.3,
+      },
+    }],
+  };
+  const { panel } = mount('dsh-cnb2api', { React: rt.React, fetchImpl: async () => ({ ok: true, json: async () => payload }) });
+  const view = panel({ subject: { kind: 'bundle', pkg: { name: 'dsh-cnb2api' } } });
+  rt.render(view.type, view.props);
+  await new Promise((r) => setTimeout(r, 20));
+  const flat = flatten(openPanel(rt, panel), rt);
+  assert.ok(nodesOf(flat, ['svg']).length >= 1, '应渲染趋势线 svg');
+  const text = JSON.stringify(flat);
+  assert.match(text, /日均/);
+  assert.match(text, /预计可用/);
+});
+
+test('账号健康汇总：显示可用计数与冷却/额度偏低等分项', async () => {
+  const rt = runtime();
+  const payload = {
+    configured: true, locale: 'zh',
+    accounts: [
+      { label: 'a | acme/gw', state: 'ready', badge: 'ok', action: 'none', usable: true, credit: { total: 100, used: 10, remain: 90, frozen: 0, consumed: 10, percent: 10, exhausted: false } },
+      { label: 'b | beta/gw', state: 'stopped', badge: 'warn', action: 'start', usable: false, belowFloor: true, lowCredit: true, cooling: { remainingMs: 30000, reason: 'x' }, credit: { total: 100, used: 100, remain: 0, frozen: 0, consumed: 100, percent: 100, exhausted: true } },
+    ],
+  };
+  const { panel } = mount('dsh-cnb2api', { React: rt.React, fetchImpl: async () => ({ ok: true, json: async () => payload }) });
+  const view = panel({ subject: { kind: 'bundle', pkg: { name: 'dsh-cnb2api' } } });
+  rt.render(view.type, view.props);
+  await new Promise((r) => setTimeout(r, 20));
+  const text = JSON.stringify(flatten(openPanel(rt, panel), rt));
+  assert.match(text, /可用 1 \/ 2/, '可用计数应显示 1/2');
+  assert.match(text, /冷却 1/, '冷却计数');
+  assert.match(text, /额度偏低 1/, '额度偏低计数');
+});
+
+test('定时备份：备份组有间隔输入，保存写入间隔与口令', async () => {
+  const rt = runtime();
+  const { component, writes } = mount('dsh-cnb2api', { React: rt.React, formValue: SAMPLE });
+  const page = rt.render(component, { view: 'page' });
+  let tree = rt.render(page.type, page.props);
+  const hours = collect(tree, ['input'], rt).find((n) => n.props.id === 'cnb2api-auto-backup-hours');
+  assert.ok(hours, '应有定时备份间隔输入');
+  hours.props.onChange({ target: { value: '24' } });
+  tree = rt.render(page.type, page.props);
+  const pass = collect(tree, ['input'], rt).find((n) => n.props.id === 'cnb2api-backup-pass');
+  assert.ok(pass, '应有备份口令输入');
+  pass.props.onChange({ target: { value: 'secret-pass' } });
+  tree = rt.render(page.type, page.props);
+  const save = collect(tree, ['button'], rt).find((b) => b.kids.join('') === '保存');
+  await save.props.onClick();
+  const byPath = Object.fromEntries(writes[0].map((op) => [op.path.join('.'), op.value]));
+  assert.equal(byPath.autoBackupEveryHours, 24);
+  assert.equal(byPath.backupPassword, 'secret-pass');
+});
+
+test('连接自检：点「自检」显示各账号检查清单', async () => {
+  const rt = runtime();
+  const payload = { configured: true, locale: 'zh', accounts: [{ label: 'alice | acme/gw', state: 'ready', badge: 'ok', action: 'none', usable: true, credit: { total: 100, used: 10, remain: 90, frozen: 0, consumed: 10, percent: 10, exhausted: false } }] };
+  const diag = { ok: true, at: 1, accounts: [{ label: 'alice | acme/gw', repo: 'acme/gw', checks: [{ key: 'token', ok: true, detail: '有效' }, { key: 'scopes', ok: true, detail: '正常' }, { key: 'workspace', ok: 'warn', detail: '已停止' }, { key: 'credit', ok: true, detail: '766 / 1166（65.7%）' }] }] };
+  const fetchImpl = async (input) => {
+    const u = new URL(typeof input === 'string' ? input : input.url, 'http://local');
+    if (u.pathname === '/cnb2api/diagnose') return { ok: true, status: 200, json: async () => diag };
+    return { ok: true, status: 200, json: async () => payload };
+  };
+  const { panel } = mount('dsh-cnb2api', { React: rt.React, fetchImpl });
+  const view = panel({ subject: { kind: 'bundle', pkg: { name: 'dsh-cnb2api' } } });
+  rt.render(view.type, view.props);
+  await new Promise((r) => setTimeout(r, 20));
+  let tree = flatten(rt.render(view.type, view.props), rt);
+  const diagBtn = nodesOf(tree, ['button']).find((b) => b.kids.join('') === '自检');
+  assert.ok(diagBtn, '应有自检按钮');
+  await diagBtn.props.onClick();
+  await new Promise((r) => setTimeout(r, 10));
+  let tree2 = flatten(rt.render(view.type, view.props), rt);
+  const rows = nodesOf(tree2, ['tr']).filter((n) => String(n.props.className || '').includes('cnb2api-diag-row'));
+  assert.ok(rows.length >= 1, '自检结果应渲染成表格行');
+  assert.equal(/令牌/.test(JSON.stringify(tree2)), false, '账号默认折叠，不显示明细');
+  rows[0].props.onClick();
+  tree2 = flatten(rt.render(view.type, view.props), rt);
+  const text = JSON.stringify(tree2);
+  assert.match(text, /令牌/);
+  assert.match(text, /工作区/);
+  assert.match(text, /额度/);
+});
+
+test('账号可拖动排序：拖动后顺序改变并标脏', () => {
+  const rt = runtime();
+  const { component } = mount('dsh-cnb2api', { React: rt.React, formValue: SAMPLE });
+  const page = rt.render(component, { view: 'page' });
+  let tree = flatten(rt.render(page.type, page.props), rt);
+  const cards = nodesOf(tree, ['div']).filter((n) => String(n.props.className || '').split(/\s+/).includes('cnb2api-card'));
+  assert.ok(cards.length >= 2, '至少两张账号卡');
+  cards[0].props.onDragStart({});
+  cards[1].props.onDrop({ preventDefault() {} });
+  tree = flatten(rt.render(page.type, page.props), rt);
+  const names = nodesOf(tree, ['span'])
+    .filter((n) => String(n.props.className || '') === 'cnb2api-cardname')
+    .map((n) => n.kids.join(''));
+  assert.equal(names[0], 'beta/gateway', '拖动后顺序应改变（beta 提前）');
+  const save = collect(tree, ['button'], rt).find((b) => b.kids.join('') === '保存');
+  assert.equal(save.props.disabled, false, '拖动后应可保存');
+});
+
+

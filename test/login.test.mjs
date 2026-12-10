@@ -69,6 +69,8 @@ test('登录：令牌可用时返回用户名与可访问的组织', async () =>
   // alice 是用户名，但名下没有仓库 → 不该混进组织列表
   assert.deepEqual([...reply.body.orgs].sort(), ['acme', 'beta', 'gamma']);
   assert.deepEqual(reply.body.orgDetails.map((o) => o.name).sort(), ['acme', 'beta', 'gamma']);
+  // /user 通过 → 账号资料可读，权限里应把 account-profile:r 计为已具备
+  assert.ok(reply.body.permissions.checked.includes('account-profile:r'), 'account-profile:r 应计为已具备');
 });
 
 test('登录：令牌无效时 401 并说明怎么修', async () => {
@@ -208,8 +210,7 @@ test('PROXY_KEY 校验：上游 OpenAI 风格嵌套 error 不渲染成 [object O
   assert.equal(/object Object/.test(reply.body.reason), false);
 });
 
-test('登录只查一次 /user：身份在组织/额度查询之间复用', async () => {
-  const calls = [];
+test('登录只查一次 /user：身份在组织/额度查询之间复用', async () => {  const calls = [];
   const base = backend({
     repos: [{ path: 'alice/notes' }, { path: 'acme/gateway' }],
     groups: [{ path: 'gamma' }],
@@ -223,4 +224,117 @@ test('登录只查一次 /user：身份在组织/额度查询之间复用', asyn
   assert.equal(reply.code, 200);
   const userCalls = calls.filter((p) => p === '/user').length;
   assert.equal(userCalls, 1, `/user 应只查一次，实际 ${userCalls} 次：${calls.join(',')}`);
+});
+
+test('登录：带句点/连字符/下划线的组织名能正确列出', async () => {
+  // 回归：`acme.com/gw` 曾被当成「域名/路径」剥掉，组织名缩成 `gw`，
+  // 用户在下拉里根本找不到自己的组织。
+  globalThis.fetch = backend({
+    repos: [{ path: 'acme.com/gateway' }, { path: 'my-org/tools' }, { path: 'my_org/x' }],
+    groups: [{ path: 'dotted.org' }],
+  });
+  const reply = await post(mount()('/cnb2api/login/token'), { token: 'nk-good' });
+  assert.equal(reply.code, 200);
+  assert.deepEqual(
+    [...reply.body.orgs].sort(),
+    ['acme.com', 'dotted.org', 'my-org', 'my_org'],
+  );
+});
+
+test('登录：非法组织名不会混进候选', async () => {
+  // 以 - _ . 开头或结尾的名字，选中后必然查不到仓库，不该出现在下拉里
+  globalThis.fetch = backend({
+    groups: [{ path: '-bad.org' }, { path: 'ok.org-' }, { path: '.lead' }, { path: 'good.org' }],
+  });
+  const reply = await post(mount()('/cnb2api/login/token'), { token: 'nk-good' });
+  assert.deepEqual(reply.body.orgs, ['good.org']);
+});
+
+test('登录：个人空间名含下划线时仍能识别为个人空间', async () => {
+  globalThis.fetch = backend({
+    user: { id: 9, username: 'Alice_User' },
+    repos: [{ path: 'Alice_User/notes' }, { path: 'acme.com/gw' }],
+  });
+  const reply = await post(mount()('/cnb2api/login/token'), { token: 'nk-good' });
+  assert.deepEqual([...reply.body.orgs].sort(), ['Alice_User', 'acme.com']);
+  const mine = reply.body.orgDetails.find((o) => o.name === 'Alice_User');
+  assert.equal(mine.personal, true);
+});
+
+test('登录：选中带句点的组织后能列出它的仓库', async () => {
+  globalThis.fetch = backend({
+    repos: [{ path: 'acme.com/gateway' }, { path: 'acme.com/second' }, { path: 'other/gw' }],
+    workspaces: [{ sn: 'a', status: 'running', slug: 'acme.com/gateway' }],
+  });
+  const reply = await post(mount()('/cnb2api/login/repos'), { token: 'nk', org: 'acme.com' });
+  assert.equal(reply.code, 200);
+  const repos = Object.fromEntries(reply.body.repos.map((row) => [row.repo, row.running]));
+  assert.deepEqual(Object.keys(repos).sort(), ['acme.com/gateway', 'acme.com/second']);
+  assert.equal(repos['acme.com/gateway'], true);
+});
+
+test('登录：非法组织名当场拒绝，不发多余请求', async () => {
+  const calls = [];
+  const base = backend();
+  globalThis.fetch = async (input, init) => {
+    calls.push(new URL(typeof input === 'string' ? input : input.url).pathname);
+    return base(input, init);
+  };
+  const reply = await post(mount()('/cnb2api/login/repos'), { token: 'nk', org: '-nope' });
+  assert.equal(reply.code, 400);
+  assert.match(reply.body.reason, /字母、数字|- _ \./);
+  assert.equal(calls.length, 0, `不该发请求，实际：${calls.join(',')}`);
+});
+
+test('登录：验证令牌时探测权限，缺 account-engage:r 时在响应里报告', async () => {
+  const base = backend({ repos: [{ path: 'acme/gateway' }] });
+  const original = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(typeof input === 'string' ? input : input.url);
+    if (url.pathname === '/workspace/list') {
+      return new Response('Missing required scopes: account-engage:r', { status: 403 });
+    }
+    return base(input, init);
+  };
+  try {
+    const reply = await post(mount()('/cnb2api/login/token'), { token: 'nk-good' });
+    assert.equal(reply.code, 200);
+    assert.equal(reply.body.ok, true);
+    assert.ok(Array.isArray(reply.body.permissions?.missing), '应返回 permissions');
+    assert.ok(reply.body.permissions.missing.includes('account-engage:r'));
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('登录：权限齐全时 permissions.missing 为空', async () => {
+  globalThis.fetch = backend({ repos: [{ path: 'acme/gateway' }] });
+  const reply = await post(mount()('/cnb2api/login/token'), { token: 'nk-good' });
+  assert.deepEqual(reply.body.permissions.missing, []);
+});
+
+test('仓库级权限校验：选定仓库后返回读日志/详情权限状态', async () => {
+  globalThis.fetch = async (input) => {
+    const u = new URL(typeof input === 'string' ? input : input.url);
+    if (u.pathname === '/workspace/list') return Response.json({ list: [{ slug: 'acme/gw', status: 'running', sn: 'sn1' }], hasMore: false });
+    if (u.pathname.includes('/workspace/detail/')) return Response.json({ webide: 'x' });
+    if (u.pathname.includes('/download/log/')) return new Response('log', { status: 200 });
+    return Response.json({});
+  };
+  const reply = await post(mount()('/cnb2api/login/repo-scopes'), { token: 'nk', repo: 'acme/gw' });
+  assert.equal(reply.code, 200);
+  assert.equal(reply.body.ok, true);
+  assert.ok(reply.body.checked.includes('repo-cnb-trigger:r'), JSON.stringify(reply.body));
+  assert.ok(reply.body.checked.includes('repo-cnb-detail:r'));
+});
+
+test('登录：上游 /user 5xx 属暂时不可用，返回 503 而非误报「令牌过期」', async () => {
+  globalThis.fetch = async (input) => {
+    const u = new URL(typeof input === 'string' ? input : input.url);
+    if (u.pathname === '/user') return new Response('boom', { status: 500 });
+    return Response.json({});
+  };
+  const reply = await post(mount()('/cnb2api/login/token'), { token: 'nk-good' });
+  assert.equal(reply.code, 503);
+  assert.match(reply.body.reason, /暂时无法连接/);
 });

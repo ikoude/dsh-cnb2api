@@ -34,7 +34,8 @@ function credentialsStub({ refuse = null } = {}) {
       if (refuse) throw new Error(refuse);
       stored.set(ref, value);
     },
-    async unset(ref) { unsetCalls.push(ref); },
+    async unset(ref) { unsetCalls.push(ref); stored.delete(ref); },
+    async get(ref) { return stored.get(ref); },
   };
 }
 
@@ -141,4 +142,30 @@ test('发布：没有密钥就不写，免得留一条用不了的配置', async
   });
   assert.equal(result.state, 'failed');
   assert.equal(settings.calls.length, 0);
+});
+
+test('写设置失败时回滚凭据：不留「新密钥配旧地址」的半截状态', async () => {
+  // 回归：publish 先写凭据再写设置，设置被拒时不回滚 —— 凭据库里是新密钥，
+  // 而 providers.cnb-gateway.baseURL 还是旧地址，那条路由既打不到又拿着错的密钥。
+  const settings = settingsStub({ refuse: 'HMR transactions in progress' });
+  const credentials = credentialsStub();
+  await credentials.set(CREDENTIAL_REF, 'sk-previous'); // 已有旧密钥
+  const profile = routeProfile({ models: ['m'], baseUrl: 'http://127.0.0.1:41729/v1' });
+
+  const result = await publish({ settingsController: settings, credentials, profile, key: 'sk-new' });
+  assert.equal(result.state, 'failed');
+  assert.equal(
+    credentials.stored.get(CREDENTIAL_REF),
+    'sk-previous',
+    '设置写入失败后凭据应回滚到旧值，而不是留下新密钥',
+  );
+});
+
+test('首次发布且写设置失败时，把刚写进去的凭据删掉', async () => {
+  const settings = settingsStub({ refuse: 'nope' });
+  const credentials = credentialsStub();
+  const profile = routeProfile({ models: ['m'], baseUrl: 'http://127.0.0.1:41729/v1' });
+  const result = await publish({ settingsController: settings, credentials, profile, key: 'sk-first' });
+  assert.equal(result.state, 'failed');
+  assert.equal(credentials.stored.has(CREDENTIAL_REF), false, '不该留下一条没人引用的密钥');
 });

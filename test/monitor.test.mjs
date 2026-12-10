@@ -371,3 +371,150 @@ test('换号后旧查询结束不会清掉新查询的在途引用（单飞去�
   await monitor.quota();                          // 命中缓存或不新增
   assert.ok(n <= 2, `不该发第 3 次 readQuota，实际 ${n} 次（此前 ${calls}）`);
 });
+
+test('冷却期内手动启动返回 false 并说明还要等多久（不能说「已提交」）', async () => {
+  // 回归：冷却期曾返回 true，而 true 的约定是「已提交启动」——
+  // 于是 /start 回 200 ok:true、工具等满 90s 后报「已提交」，实际什么都没提交。
+  const cnb = fakeCnb({ record: { sn: 'ws-1', status: 'closed' }, creditRemain: 500 });
+  const monitor = makeMonitor(cnb);
+  assert.equal(await monitor.startIfAllowed('restart'), true);
+  assert.equal(cnb.calls.start.length, 1);
+
+  const manual = await monitor.startIfAllowed('manual', true);
+  assert.equal(manual, false, '冷却期内不该回「已提交」');
+  assert.equal(cnb.calls.start.length, 1, '也不该真的再提交一次');
+  assert.match(monitor.lastStartBlockedReason, /秒后可重试/);
+});
+
+test('启动持续失败时不要每轮都重发写请求', async () => {
+  // 回归：lastStartAt 只在成功后设置，失败路径每轮 sync 都重发 startWorkspace。
+  const cnb = fakeCnb({ record: { sn: 'ws-1', status: 'closed' }, creditRemain: 500 });
+  cnb.startWorkspace = async () => { cnb.calls.start.push({}); throw new Error('upstream 503'); };
+  const monitor = makeMonitor(cnb);
+  await monitor.sync('tick');
+  await monitor.sync('tick');
+  await monitor.sync('tick');
+  assert.equal(cnb.calls.start.length, 1, `失败后应有退避，实际提交 ${cnb.calls.start.length} 次`);
+});
+
+test('只改端口不会重置启动冷却（否则会重复建工作区）', async () => {
+  // 回归：replaceCredentials 无条件清 lastStartAt，仅改端口就绕过了冷却。
+  const cnb = fakeCnb({ record: { sn: 'ws-1', status: 'closed' }, creditRemain: 500 });
+  const monitor = makeMonitor(cnb);
+  await monitor.startIfAllowed('restart');
+  assert.equal(cnb.calls.start.length, 1);
+
+  // 同一个账号（令牌与仓库都没变），只改了端口
+  monitor.replaceCredentials({ token: 'nk-test', repo: 'acme/gateway', proxyKey: 'sk-test', branch: 'main', port: 9999 });
+  await monitor.sync('tick');
+  assert.equal(cnb.calls.start.length, 1, '端口变更不该导致重复提交启动');
+});
+
+test('换账号时作废在途巡检：新账号这一轮要真的被查', async () => {
+  // 回归：replaceCredentials 清了 quotaInFlight 却漏了 inFlight，且 runSync
+  // 没有 generation 守卫 —— 新账号复用旧 Promise，事实写回的是旧账号的。
+  const cnb = fakeCnb({ record: { sn: 'ws-OLD', status: 'running' }, creditRemain: 500 });
+  // 返回的工作区编号必须跟着 repo 走，否则测不出「旧账号事实被写回」
+  cnb.pickWorkspace = async (token, repo) => {
+    await new Promise((r) => setTimeout(r, 40));
+    return { sn: `ws-${repo}`, status: 'running' };
+  };
+  const monitor = makeMonitor(cnb);
+  const first = monitor.sync('initial');
+  await new Promise((r) => setTimeout(r, 10));
+  monitor.replaceCredentials({ token: 'nk-other', repo: 'other/repo', proxyKey: 'sk', branch: 'main', port: 0 });
+  await monitor.sync('credentials');
+  await Promise.allSettled([first]);
+
+  assert.equal(monitor.repo, 'other/repo');
+  assert.equal(monitor.workspaceId, 'ws-other/repo', '旧账号的工作区编号不该写进新账号');
+});
+
+test('接口故障时清掉「启动中」：不能让用户失去手动介入的机会', async () => {
+  // 回归：catch 分支只清 reachable，starting 留 true ——
+  // stateOf 报「启动中」，actionOf 又不给启动按钮。
+  const cnb = fakeCnb({ record: { sn: 'ws-1', status: 'closed' }, creditRemain: 500 });
+  const monitor = makeMonitor(cnb);
+  await monitor.sync('tick');
+  assert.equal(monitor.starting, true);
+
+  cnb.pickWorkspace = async () => { throw Object.assign(new Error('boom'), { status: 500 }); };
+  await monitor.sync('tick');
+  assert.equal(monitor.starting, false, '接口故障后不该仍声称「启动中」');
+});
+
+test('等就绪期间额度被用尽时，说明「等下去也白等」', async () => {
+  // 回归：pending 分支在 autoStart 为 true 时不刷额度，于是额度归零永远
+  // 刷不进来，界面一直显示「启动中」。
+  const cnb = fakeCnb({ record: { sn: 'ws-1', status: 'building' }, creditRemain: 0 });
+  const monitor = makeMonitor(cnb);
+  await monitor.sync('tick');
+  assert.equal(monitor.creditExhausted, true, '等待期间也要刷新额度');
+  assert.match(monitor.lastError, /额度|用尽/);
+});
+
+test('无工作区且被额度拦住时，把被拦原因说出来（不是只说「还没有工作区」）', async () => {
+  const cnb = fakeCnb({ record: null, exists: true, creditRemain: 0 });
+  const monitor = makeMonitor(cnb);
+  await monitor.sync('tick');
+  assert.equal(cnb.calls.start.length, 0, '额度用尽不该提交启动');
+  assert.match(monitor.lastError, /额度|用尽/, `实际：${monitor.lastError}`);
+  assert.match(monitor.snapshot().startBlockedReason || '', /额度|用尽/);
+});
+
+test('等就绪：冷却中不误判为启动失败，继续等到就绪且不重复提交', async () => {
+  const cnb = fakeCnb({ record: { sn: 'sn-1', status: 'closed' }, creditRemain: 500 });
+  let picks = 0;
+  cnb.pickWorkspace = async () => {
+    picks += 1;
+    // 前两次仍读到旧的 closed（CNB 还没反映 pending），之后变 running
+    return picks <= 2 ? { sn: 'sn-1', status: 'closed' } : { sn: 'sn-1', status: 'running' };
+  };
+  const monitor = makeMonitor(cnb);
+  assert.equal(await monitor.startIfAllowed('manual', true), true, '先提交一次启动');
+  assert.equal(cnb.calls.start.length, 1);
+
+  const began = Date.now();
+  const ready = await monitor.waitUntilReady(10_000);
+  assert.equal(ready, true, '冷却不应让 waitUntilReady 提前失败，最终应就绪');
+  assert.ok(Date.now() - began < 10_000, '不应等满预算');
+  assert.equal(cnb.calls.start.length, 1, '冷却期内不应重复提交启动');
+});
+
+test('额度趋势采样：同额同窗只更新、隔窗口或换总额才新增', () => {
+  const cnb = fakeCnb({ record: { sn: 'sn-1', status: 'running' } });
+  const monitor = makeMonitor(cnb);
+  monitor.recordCreditSample({ total: 1000, remain: 800 });
+  assert.equal(monitor.history.length, 1);
+  assert.equal(monitor.history[0].consumed, 200);
+  monitor.recordCreditSample({ total: 1000, remain: 700 }); // 同总额、短时间 → 更新同一点
+  assert.equal(monitor.history.length, 1);
+  assert.equal(monitor.history[0].consumed, 300);
+  monitor.history[0].at -= 10 * 60 * 1000; // 超过最小间隔
+  monitor.recordCreditSample({ total: 1000, remain: 600 });
+  assert.equal(monitor.history.length, 2);
+  assert.equal(monitor.history[1].consumed, 400);
+  // 总额变化（如自然月重置）另起一点，即使时间很近
+  monitor.recordCreditSample({ total: 1200, remain: 1200 });
+  assert.equal(monitor.history.length, 3);
+  assert.equal(monitor.history[2].total, 1200);
+  // 非法值不入缓冲
+  monitor.recordCreditSample(null);
+  monitor.recordCreditSample({ total: null, remain: 5 });
+  assert.equal(monitor.history.length, 3);
+});
+
+test('改巡检间隔后 reschedule 按新值重建定时器', async () => {
+  const cnb = fakeCnb({ record: { sn: 'sn-1', status: 'running' } });
+  let secs = 120;
+  const monitor = new Monitor(
+    { token: 'nk', repo: 'acme/gateway' },
+    { cnb, settings: () => ({ checkSeconds: secs, autoStart: true, port: 9001, branch: 'main' }), log: () => {} },
+  );
+  await monitor.start();
+  assert.equal(monitor.timer._idleTimeout, 120000, '默认 120s');
+  secs = 30;
+  monitor.reschedule();
+  assert.equal(monitor.timer._idleTimeout, 30000, '改后重建为 30s');
+  monitor.stop();
+});

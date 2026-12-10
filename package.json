@@ -1,6 +1,6 @@
 {
   "name": "dsh-cnb2api",
-  "version": "0.9.13",
+  "version": "0.9.14",
   "description": "Uses the cnb2api gateway in your own CNB workspace as a DSH model provider: follows the address that changes on every restart, restarts a stopped workspace, and shows its AI credits and core-hours.",
   "license": "MIT",
   "author": "ikoude",
@@ -25,7 +25,7 @@
     "LICENSE"
   ],
   "engines": {
-    "dsh": ">=0.2.2-rc.5"
+    "dsh": ">=0.1.6-alpha.2"
   },
   "scripts": {
     "test": "node --import ./test/resolve-dsh.mjs --test \"test/*.test.mjs\"",
