@@ -80,6 +80,8 @@ CNB 工作区的网关地址在每次重启后会变化，工作区被平台停�
 
 **不需要**：`repo-cnb-history:r`（插件不查流水线构建历史）、`account-engage:rw`（只读用 `:r` 即可）。`repo-basic-info:r` 可选（`repoExists` 判仓库是否存在用，缺了按「存在」处理、不影响主流程）。
 
+> 说明：「必需」指**功能必需**（缺了插件不可用/会误报）；界面上的**保存闸门**只拦 `account-engage:r` 与 `repo-cnb-trigger:r`，`account-profile:r` 缺失只提示、不阻止保存。
+
 **最小可用令牌**：`account-profile:r` + `account-engage:r` + `repo-cnb-trigger:r`（要自动启动则把 `repo-cnb-trigger:r` 换成 `repo-cnb-trigger:rw`）。建议再加 `group-resource:r`（看额度）、`repo-cnb-detail:r`（取地址更快）。
 
 账号卡里**始终显示一张权限表**（名称含原始 scope、状态、说明），作为生成令牌前的引导：先按表勾选权限去生成令牌，粘贴后点「验证并登录」，表格状态更新为「已具备 / 缺失 / 待仓库校验」。验证时 `account-profile:r` 由登录 `/user` 是否通过判定，`account-engage:r` 与 `group-resource:r` 由主动探测判定；缺少必需权限 `account-engage:r` 时不允许保存该账号，可选权限缺失仅提示。仓库级权限选定仓库后自动校验：若该仓库已有工作区，就读一次启动日志与工作区详情，把 `repo-cnb-trigger:r`、`repo-cnb-detail:r` 更新为「已具备 / 缺失」（无工作区则仍标「待仓库校验」）；缺少 `repo-cnb-trigger:r` 时不允许保存。`repo-cnb-trigger:rw`（启动工作区）是写操作，不在验证阶段预检（会真的把工作区拉起），真正启动时若缺权限会在账号状态中提示。改动令牌后必须先重新「验证并登录」才能保存。

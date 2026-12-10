@@ -1913,7 +1913,12 @@ test('账号可拖动排序：拖动后顺序改变并标脏', () => {
   let tree = flatten(rt.render(page.type, page.props), rt);
   const cards = nodesOf(tree, ['div']).filter((n) => String(n.props.className || '').split(/\s+/).includes('cnb2api-card'));
   assert.ok(cards.length >= 2, '至少两张账号卡');
-  cards[0].props.onDragStart({});
+  // 只有手柄可拖：卡片本身不能带 draggable，否则输入框里拖选会冒泡成整卡拖动
+  assert.equal(cards[0].props.draggable, undefined, '卡片本身不可拖');
+  const handles = nodesOf(tree, ['span']).filter((n) => String(n.props.className || '') === 'cnb2api-drag-handle');
+  assert.ok(handles.length >= 2, '每张卡应有拖动手柄');
+  assert.equal(handles[0].props.draggable, 'true', '手柄可拖');
+  handles[0].props.onDragStart({ dataTransfer: { setData() {} } });
   cards[1].props.onDrop({ preventDefault() {} });
   tree = flatten(rt.render(page.type, page.props), rt);
   const names = nodesOf(tree, ['span'])

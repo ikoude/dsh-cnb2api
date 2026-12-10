@@ -59,6 +59,10 @@ test('桥接不存在时 attachDshGo 不注册任何东西', () => {
     panel: (id, spec) => registered.push(['panel', id, spec]),
   } });
   assert.deepEqual(registered.map((r) => `${r[0]}:${r[1]}`), ['strip:cnb2api-strip', 'panel:cnb2api-status']);
+  // 数据函数必须同步返回取消函数（返回 Promise 时桥接取不到，数据源无法释放）
+  const stripFn = registered[0][2];
+  const cancel = stripFn({}, () => {}, { locale: 'zh' });
+  assert.equal(typeof cancel, 'function', 'strip 数据函数应同步返回取消函数');
   assert.equal(registered[1][2].view({}, { locale: 'zh' }).type, 'stack');
 });
 
@@ -73,6 +77,12 @@ test('清单 id 与宿主注册 id 一致且不重名（dsh-Go 要求）', async
 
   const src = readFileSync(new URL('../lib/dshgo.mjs', import.meta.url), 'utf8');
   for (const id of ids) assert.ok(src.includes(`'${id}'`), `宿主应注册清单里的 id: ${id}`);
-  const ICONS = new Set(JSON.parse(readFileSync('/tmp/dshgo/sdk/plugin-kit/schema/view.schema.json', 'utf8')).$defs.icon.anyOf[0].enum);
-  for (const item of [...strip, ...panels]) assert.ok(ICONS.has(item.icon), `图标必须是 App 认识的: ${item.icon}`);
+  // 图标校验依赖 dsh-Go SDK，本机没有该路径时跳过而不是失败（CI/其他机器）
+  const sdk = process.env.DSH_GO_SDK || '/tmp/dshgo/sdk/plugin-kit';
+  try {
+    const ICONS = new Set(JSON.parse(readFileSync(`${sdk}/schema/view.schema.json`, 'utf8')).$defs.icon.anyOf[0].enum);
+    for (const item of [...strip, ...panels]) assert.ok(ICONS.has(item.icon), `图标必须是 App 认识的: ${item.icon}`);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
 });

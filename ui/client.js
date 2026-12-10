@@ -174,7 +174,7 @@ window.__ModuleLoader__.load({
         branch: '分支',
         branchHint: '留空用默认分支 main',
         port: '网关端口',
-        portHint: '留空用默认端口 9001',
+        portHint: '留空用默认端口 9001；0 表示自动分配',
         show: '显示',
         hide: '隐藏',
         keyCheck: '验证密钥',
@@ -240,6 +240,8 @@ window.__ModuleLoader__.load({
         backupDownloaded: '已从 WebDAV 导入',
         backupNoAccounts: '没有可备份的账号',
         backupMergeNote: '合并：同仓库覆盖、新仓库追加，现有账号保留',
+        backupAdded: '新增',
+        backupReplaced: '覆盖',
         backupScopeSettingsOnly: '只备份设置 · 不含账号',
         checkSeconds: '巡检间隔（秒）',
         gatewayHost: '监听地址',
@@ -277,7 +279,7 @@ window.__ModuleLoader__.load({
         modelsBad: '模型清单不能为空',
         autoPublish: '自动接入「设置 → 模型」',
         autoPublishHint: '打开后把固定基址和密钥写进官方供应商，不用手填；关闭则自己填',
-        portBad: '端口要在 1–65535 之间',
+        portBad: '端口填 0（自动分配）或 1024–65535',
         autoStart: '工作区停止后自动启动',
         autoStartHint: '额度用尽时不会启动；额度恢复后自动接上',
         locale: '面板语言',
@@ -428,7 +430,7 @@ window.__ModuleLoader__.load({
         branch: 'Branch',
         branchHint: 'Empty uses the default branch main',
         port: 'Gateway port',
-        portHint: 'Empty uses the default port 9001',
+        portHint: 'Empty uses 9001; 0 lets the OS pick',
         show: 'Show',
         hide: 'Hide',
         keyCheck: 'Test key',
@@ -494,6 +496,8 @@ window.__ModuleLoader__.load({
         backupDownloaded: 'Imported from WebDAV',
         backupNoAccounts: 'No accounts to back up',
         backupMergeNote: 'Merge: same repo overwritten, new repos appended, existing kept',
+        backupAdded: 'added',
+        backupReplaced: 'replaced',
         backupScopeSettingsOnly: 'Settings only · no accounts',
         checkSeconds: 'Check interval (seconds)',
         gatewayHost: 'Listen address',
@@ -531,7 +535,7 @@ window.__ModuleLoader__.load({
         modelsBad: 'The model list cannot be empty',
         autoPublish: 'Publish to Settings → Models',
         autoPublishHint: 'Writes the fixed base URL and key into the official provider so you need not type them',
-        portBad: 'The port must be between 1 and 65535',
+        portBad: 'Use 0 (auto) or 1024–65535',
         autoStart: 'Restart a stopped workspace automatically',
         autoStartHint: 'Skipped while credits are used up; resumes when they return',
         locale: 'Panel language',
@@ -714,6 +718,7 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
 .cnb2api-accounts { display: flex; flex-direction: column; }
 .cnb2api-diag-detail > td { background: var(--dsw-alias-bg-elevated, rgba(127,127,127,0.06)); }
 .cnb2api-toggle-row { display: inline-flex; align-items: center; gap: 8px; }
+.cnb2api-card[data-drop-over="true"] { outline: 1px dashed var(--dsw-alias-state-info-primary); outline-offset: 2px; }
 .cnb2api-drag-handle { cursor: move; color: var(--dsw-alias-label-quaternary); margin-right: 2px; user-select: none; font-size: 13px; }
 .cnb2api-accounts-toggle { white-space: nowrap; flex: none; align-self: flex-start; width: auto; margin: 6px 0; }
 .cnb2api-orb-summary { font-size: 12px; color: var(--dsw-alias-label-secondary); margin: 0 0 2px; }
@@ -1613,7 +1618,7 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
      * does not fail loudly — it silently attaches to whatever matches — so both
      * are chosen from live lists instead of typed.
      */
-    function AccountCard({ index, row, problem, t, disabled, onChange, onRemove, onCancel, onToggleCollapse, collapsed, onPermChange, onVerifiedChange, draggable, onDragStart, onDragOver, onDrop, onDragEnd }) {
+    function AccountCard({ index, row, problem, t, disabled, onChange, onRemove, onCancel, onToggleCollapse, collapsed, onPermChange, onVerifiedChange, draggable, onDragStart, onDragEnd, onDragOverCard, onDropCard, overCard }) {
       const id = (suffix) => `cnb2api-${index}-${suffix}`;
       const [more, setMore] = useState(false);
       const [confirming, setConfirming] = useState(false);
@@ -1742,13 +1747,22 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
         className: 'cnb2api-card',
         // 折叠靠 CSS 隐藏除卡片头以外的子元素：不用重排整段 body 的结构
         'data-collapsed': collapsed ? 'true' : undefined,
-        onDragStart,
-        onDragOver,
-        onDrop,
-        onDragEnd,
+        'data-drop-over': overCard ? 'true' : undefined,
+        // 只有手柄可拖（draggable 在手柄上）。卡片本身只是落区：
+        // 不能给整卡加 draggable —— 否则输入框里拖选文本会冒泡成卡片的 dragstart，
+        // 把账号顺序静默改掉（而顺序就是「按顺序」策略的优先级）。
+        onDragOver: onDragOverCard,
+        onDrop: onDropCard,
       },
         h('div', { className: 'cnb2api-cardhead' },
-          draggable ? h('span', { className: 'cnb2api-drag-handle', title: t.form.dragHint, 'aria-hidden': 'true', draggable: 'true' }, '⠿') : null,
+          draggable ? h('span', {
+            className: 'cnb2api-drag-handle',
+            title: t.form.dragHint,
+            'aria-hidden': 'true',
+            draggable: 'true',
+            onDragStart,
+            onDragEnd,
+          }, '⠿') : null,
           h('button', {
             type: 'button',
             className: 'cnb2api-btn cnb2api-btn-icon cnb2api-chevron',
@@ -2055,6 +2069,8 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
       const baselineRef = useRef(null);
       // 拖动排序：记下拖起的下标，放到目标位置后重排 rows 并标脏（保存写回配置顺序）
       const dragIndexRef = useRef(null);
+      // 鼠标拖到哪张卡上（只用于高亮落点）
+      const [dragOverIndex, setDragOverIndex] = useState(null);
       const moveRow = (from, to) => {
         if (from === null || from === undefined || from === to) return;
         setRows((prev) => { const a = [...prev]; const [m] = a.splice(from, 1); a.splice(to, 0, m); return a; });
@@ -2273,7 +2289,7 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
         const replaced = Number(body.replaced) || 0;
         const detail = body.scope === 'settings'
           ? t.form.backupScopeSettingsOnly
-          : `${added} + / ${replaced} ~`;
+          : `${t.form.backupAdded} ${added} · ${t.form.backupReplaced} ${replaced}`;
         setBackupNote({ tone: 'ok', text: `${source} · ${detail}` });
         return true;
       };
@@ -2448,10 +2464,32 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
           disabled: !writable,
           collapsed: folded.has(row._id),
           draggable: writable,
-          onDragStart: (e) => { dragIndexRef.current = index; if (e && e.dataTransfer) { try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(index)); } catch { /* ignore */ } } },
-          onDragOver: (e) => { if (e && e.preventDefault) e.preventDefault(); },
-          onDrop: (e) => { if (e && e.preventDefault) e.preventDefault(); const from = dragIndexRef.current; dragIndexRef.current = null; moveRow(from, index); },
-          onDragEnd: () => { dragIndexRef.current = null; },
+          overCard: dragOverIndex === index,
+          onDragStart: (e) => {
+            dragIndexRef.current = index;
+            setDragOverIndex(index);
+            if (e && e.dataTransfer) {
+              try {
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', String(index));
+              } catch { /* 某些环境不给 dataTransfer */ }
+            }
+          },
+          onDragEnd: () => { dragIndexRef.current = null; setDragOverIndex(null); },
+          // 落区在整卡：拖到卡片任意位置都能插入，但只有「确实在拖卡片」时才接受
+          onDragOverCard: (e) => {
+            if (dragIndexRef.current === null) return;
+            if (e && e.preventDefault) e.preventDefault();
+            if (dragOverIndex !== index) setDragOverIndex(index);
+          },
+          onDropCard: (e) => {
+            const from = dragIndexRef.current;
+            dragIndexRef.current = null;
+            setDragOverIndex(null);
+            if (from === null) return;
+            if (e && e.preventDefault) e.preventDefault();
+            moveRow(from, index);
+          },
           onToggleCollapse: () => setFolded((prev) => {
             const next = new Set(prev);
             if (next.has(row._id)) next.delete(row._id); else next.add(row._id);
