@@ -1783,7 +1783,8 @@ test('状态面板：有 period 时显示「本月 … 重置」提示', async (
   rt.render(view.type, view.props);
   await new Promise((r) => setTimeout(r, 20));
   const text = JSON.stringify(flatten(openPanel(rt, panel), rt));
-  assert.match(text, /12-31/, '显示重置日期');
+  // resetAt 2026-12-31T16:00Z = 北京时间 2027-01-01 00:00，应显示本地重置日 01-01（不是 UTC 的 12-31）
+  assert.match(text, /01-01/, '显示本地重置日期（北京时间）');
   assert.match(text, /重置/, '显示重置字样');
 });
 
@@ -1950,4 +1951,5 @@ test('状态读取失败时保留上次数据并标出有多旧', async () => {
   await new Promise((r) => setTimeout(r, 30));
   const text = JSON.stringify(flatten(rt.render(view.type, view.props), rt));
   assert.match(text, /上次读数/, 'stale 时应说明这是上次读数');
+  assert.match(text, /分钟前/, 'stale 时应带上「N 分钟前」的时间戳');
 });

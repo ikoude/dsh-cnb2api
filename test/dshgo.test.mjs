@@ -99,10 +99,12 @@ test('状态条不超过 24 字（超出主动截断）', () => {
   assert.ok(stripData(many, 'en').text.length <= 24);
 });
 
-test('面板网关地址优先局域网（手机看 127.0.0.1 无意义）', () => {
-  const lan = { gateway: { listening: true, baseUrl: 'http://127.0.0.1:41729/v1', lan: ['http://192.168.1.9:41729/v1'] }, accounts: [] };
+test('面板网关地址：仅监听局域网时给局域网地址，仅本机监听时给 127.0.0.1', () => {
+  // 监听局域网（lanOnly=true）→ 用局域网地址，手机能连
+  const lan = { gateway: { listening: true, lanOnly: true, baseUrl: 'http://127.0.0.1:41729/v1', lan: ['http://192.168.1.9:41729/v1'] }, accounts: [] };
   assert.equal(panelData(lan, 'zh').gatewayText, 'http://192.168.1.9:41729/v1');
-  const loop = { gateway: { listening: true, baseUrl: 'http://127.0.0.1:41729/v1', lan: [] }, accounts: [] };
+  // 仅本机监听（lanOnly=false）→ 即使 lan 列表有值也不该给（手机连不上）
+  const loop = { gateway: { listening: true, lanOnly: false, baseUrl: 'http://127.0.0.1:41729/v1', lan: ['http://192.168.1.9:41729/v1'] }, accounts: [] };
   assert.equal(panelData(loop, 'zh').gatewayText, 'http://127.0.0.1:41729/v1');
   const off = { gateway: { listening: false }, accounts: [] };
   assert.equal(panelData(off, 'zh').gatewayText, '未运行');
@@ -111,4 +113,25 @@ test('面板网关地址优先局域网（手机看 127.0.0.1 无意义）', () 
 test('额度为 0/缺失时回落「额度未知」而不是 0 / 0', () => {
   const status = { accounts: [{ label: 'a', usable: false, credit: { remain: 0, total: 0, percent: null } }] };
   assert.equal(panelData(status, 'zh').rows[0][1], '额度未知');
+});
+
+test('面板表格的每一列标题都是字符串（防止 state 之类键重复覆盖成对象）', () => {
+  for (const loc of ['zh', 'en']) {
+    const view = panelView(loc);
+    const tables = (view.children || []).filter((c) => c.type === 'table');
+    assert.ok(tables.length >= 1, '应有表格');
+    for (const tb of tables) {
+      assert.ok(Array.isArray(tb.columns), 'columns 应是数组');
+      for (const col of tb.columns) {
+        assert.equal(typeof col, 'string', `列标题必须是字符串，实际: ${JSON.stringify(col)}`);
+      }
+    }
+  }
+});
+
+test('状态词映射与列标题分开（w.states 是对象、w.stateLabel 是字符串）', () => {
+  const view = panelView('zh');
+  const tb = (view.children || []).find((c) => c.type === 'table');
+  assert.equal(tb.columns[3], '状态');
+  assert.equal(panelData({ accounts: [{ label: 'a', state: 'ready', usable: true }] }, 'zh').rows[0][3], '就绪');
 });

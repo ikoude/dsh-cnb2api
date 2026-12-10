@@ -37,6 +37,7 @@ window.__ModuleLoader__.load({
         used: '已用',
         close: '收起',
         openDetails: '打开插件页',
+        openInApp: '在 App 的「设置 → 插件」里打开本插件',
       },
       panel: {
         title: '工作区状态',
@@ -295,6 +296,7 @@ window.__ModuleLoader__.load({
         used: 'used',
         close: 'Collapse',
         openDetails: 'Open plugin page',
+        openInApp: 'Open this plugin in the app under Settings → Plugins',
       },
       panel: {
         title: 'Workspace status',
@@ -326,7 +328,7 @@ window.__ModuleLoader__.load({
         usableUnit: 'usable',
         briefMonthEnd: 'month-end in',
         briefDay: 'd',
-        periodReset: '',
+        periodReset: 'reset',
         perDay: 'avg',
         etaDays: 'eta',
         daysUnit: 'd',
@@ -720,6 +722,7 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
 .cnb2api-diag-chk-state[data-tone="warn"] { color: var(--dsw-alias-label-tertiary); }
 .cnb2api-diag-chk-detail { color: var(--dsw-alias-label-tertiary); }
 .cnb2api-accounts { display: flex; flex-direction: column; }
+.cnb2api-orb-open-hint { margin: 4px 0 0; text-align: center; }
 .cnb2api-visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .cnb2api-diag-detail > td { background: var(--dsw-alias-bg-elevated, rgba(127,127,127,0.06)); }
 .cnb2api-toggle-row { display: inline-flex; align-items: center; gap: 8px; }
@@ -1243,7 +1246,7 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
     }
 
     function StatusPanel() {
-      const { phase, data, error, reload } = useSnapshot();
+      const { phase, data, error, at, reload } = useSnapshot();
       const t = table(data?.locale);
       const [busy, setBusy] = useState(null);
       const [note, setNote] = useState(null);
@@ -1396,7 +1399,14 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
           const h0 = healthOf(list);
           const chip = (text, title) => h('span', { className: 'cnb2api-health-chip', title }, text);
           const dl = data.period && data.period.daysLeft != null ? data.period.daysLeft : null;
-          const resetDate = data.period ? String(data.period.resetAt || '').slice(5, 10) : '';
+          // resetAt 是「下月 1 日 00:00（北京）」对应的 UTC 时刻，直接切 UTC 日期会显示成上月最后一天；
+          // 这里换算到 UTC+8 再取日期，才和「距月末 N 天」对得上。
+          const resetDate = data.period ? (() => {
+            const ms = Date.parse(data.period.resetAt);
+            if (!Number.isFinite(ms)) return String(data.period.resetAt || '').slice(5, 10);
+            const d = new Date(ms + 8 * 3600 * 1000);
+            return `${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+          })() : '';
           return h('p', { className: 'cnb2api-health' },
             h('span', { className: 'cnb2api-health-main', 'data-tone': h0.problem > 0 ? 'warn' : undefined },
               `${t.panel.healthUsable} ${h0.usable} / ${h0.total}`),
@@ -1404,7 +1414,10 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
             h0.exhausted > 0 ? chip(`${t.panel.healthExhausted} ${h0.exhausted}`) : null,
             h0.low > 0 ? chip(`${t.panel.healthLow} ${h0.low}`) : null,
             h0.broken > 0 ? chip(`${t.panel.healthBroken} ${h0.broken}`) : null,
-            dl != null ? chip(`${t.panel.briefMonthEnd} ${dl} ${t.panel.briefDay}（${resetDate} ${t.panel.periodReset}）`) : null);
+            dl != null
+              ? chip(`${t.panel.briefMonthEnd} ${dl} ${t.panel.briefDay}`
+                + (resetDate ? ` · ${resetDate}${t.panel.periodReset ? ` ${t.panel.periodReset}` : ''}` : ''))
+              : null);
         })(),
         diag.phase === 'error'
           ? h('p', { className: 'cnb2api-note', 'data-tone': 'error' }, `${t.panel.diagFailed} · ${diag.error || ''}`)
@@ -1431,10 +1444,10 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
           ? h('p', { className: 'cnb2api-note', 'data-tone': 'error' },
             `${t.panel.failed} · ${t.panel.stale}`
             + (() => {
-              // 旧数据照样渲染，必须说清它有多旧，否则看不出「可用 4/4」是不是几分钟前的
-              const at = Number(data?.at) || 0;
-              if (!at) return '';
-              const mins = Math.max(0, Math.round((Date.now() - at) / 60000));
+              // 旧数据照样渲染，必须说清它有多旧（快照时间戳在 view.at，不在 /status 正文里）
+              const staleAt = Number(at) || 0;
+              if (!staleAt) return '';
+              const mins = Math.max(0, Math.round((Date.now() - staleAt) / 60000));
               return ` · ${mins} ${t.panel.staleAgo}`;
             })())
           : null,
@@ -3503,11 +3516,16 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
                     onStart: start,
                   })),
               note ? h('p', { className: 'cnb2api-note', 'data-tone': note.tone }, note.text) : null),
-            h('button', {
-              className: 'cnb2api-btn cnb2api-orb-open',
-              'data-v': 'outline',
-              onClick: onOpen,
-            }, t.orb.openDetails))
+            // dsh-Go 里没有 DSH 外壳的 pluginNavigation/openPanel，没法「打开插件页」；
+            // 这时改成一句提示（App 自带「设置 → 插件」入口），不留一个点了没反应的按钮。
+            // 桌面 DSH 行为不变。
+            (typeof window !== 'undefined' && window.__dshGoIsland)
+              ? h('p', { className: 'cnb2api-note cnb2api-orb-open-hint' }, t.orb.openInApp)
+              : h('button', {
+                className: 'cnb2api-btn cnb2api-orb-open',
+                'data-v': 'outline',
+                onClick: onOpen,
+              }, t.orb.openDetails))
           : null);
     }
 

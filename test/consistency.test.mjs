@@ -105,3 +105,58 @@ test('market-index.json 与 package.json 保持一致（version / engines / 源�
   assert.equal(latest.engines?.dsh, pkg.engines?.dsh, '索引的 engines.dsh 应与 package.json 一致');
   assert.ok(['npm', 'git'].includes(latest.source?.type), '源类型应是 npm 或 git');
 });
+
+test('routing / onRateLimit 是枚举（dsh-Go 原生设置才会渲染成选项而不是手填框）', async () => {
+  const { Config } = await import('../lib/index.mjs');
+  const json = Config.toJSON();
+  const dict = json.refs[json.uid].dict;
+  for (const key of ['routing', 'onRateLimit']) {
+    const node = json.refs[dict[key]];
+    assert.equal(node.type, 'union', `${key} 应是 union(const) 枚举，否则手机端会让人手填`);
+    const options = node.list.map((ref) => json.refs[ref]).map((inner) => inner.value);
+    const expected = key === 'routing' ? ['credit', 'order', 'roundRobin'] : ['switch', 'stay'];
+    assert.deepEqual(options, expected, `${key} 的选项应完整`);
+  }
+  // 合法值能解析、非法值被拒
+  assert.equal(Config({ routing: 'order' }).routing.get(), 'order');
+  assert.throws(() => Config({ routing: 'bogus' }), /expected/);
+});
+
+test('每个配置项都有中英双语说明（否则 App 设置页会中英混排）', async () => {
+  const { Config } = await import('../lib/index.mjs');
+  const json = Config.toJSON();
+  const dict = json.refs[json.uid].dict;
+  const missing = [];
+  for (const [key, ref] of Object.entries(dict)) {
+    const desc = json.refs[ref]?.meta?.description;
+    if (!desc || typeof desc !== 'object' || !desc.zh || !desc.en) missing.push(key);
+  }
+  assert.deepEqual(missing, [], '以下字段缺少中英说明');
+});
+
+// dsh-Go 的设置页把 description 当标题：≤18 字直接用；更长则取首个「（/：/；」前的短语。
+// 所以每条中文说明都必须能推导出一个中文标题，否则标题会回退成英文 key。
+test('每个配置项的中文说明都能推导出中文标题（dsh-Go 设置页不再显示英文 key）', async () => {
+  const { Config } = await import('../lib/index.mjs');
+  const json = Config.toJSON();
+  const dict = json.refs[json.uid].dict;
+  const HAN = /[\u3400-\u9fff]/;
+  const STOP = /[（(：；;。！？\n]|:(?!\/\/)/;
+  const derive = (zh) => {
+    if (typeof zh !== 'string' || !zh) return null;
+    if ([...zh].length <= 18 && !zh.includes('\n')) return zh;
+    const m = STOP.exec(zh);
+    if (!m) return null;
+    const title = zh.slice(0, m.index).trim();
+    const len = [...title].length;
+    if (len < 2 || len > 18 || !HAN.test(title)) return null;
+    return title;
+  };
+  const bad = [];
+  for (const [key, ref] of Object.entries(dict)) {
+    const zh = json.refs[ref]?.meta?.description?.zh;
+    const title = derive(zh);
+    if (!title || !HAN.test(title)) bad.push(key);
+  }
+  assert.deepEqual(bad, [], '这些字段标题会回退成英文 key');
+});
