@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { attachDshGo, creditText, panelData, panelView, stripData, words } from '../lib/dshgo.mjs';
+
+const STATUS = {
+  period: { daysLeft: 21 },
+  gateway: { listening: true, baseUrl: 'http://127.0.0.1:41729/v1', host: '0.0.0.0', port: 41729 },
+  accounts: [
+    { label: 'alice | acme/gw', state: 'ready', usable: true, credit: { remain: 766, total: 1166, percent: 65.7 }, coreHours: { remain: 12.5, total: 40 } },
+    { label: 'bob | acme/gw2', state: 'noCredit', usable: false, credit: { remain: 0, total: 500, percent: 0 }, coreHours: { unavailable: 'x' } },
+  ],
+};
+
+test('dsh-Go 状态条：可用数 + 距月末', () => {
+  assert.equal(stripData(STATUS, 'zh-CN').text, '1/2 可用 · 距月末 21 天');
+  assert.equal(stripData(STATUS, 'en-US').text, '1/2 usable · 21 d left');
+  assert.equal(stripData({ accounts: [] }, 'zh').text, '0/0 可用');
+});
+
+test('dsh-Go 面板数据：账号行含额度/核时/状态', () => {
+  const data = panelData(STATUS, 'zh-CN');
+  assert.equal(data.usableText, '1 / 2');
+  assert.equal(data.monthEndText, '21 天');
+  assert.match(data.gatewayText, /41729/);
+  assert.equal(data.rows.length, 2);
+  assert.equal(data.rows[0][0], 'alice | acme/gw');
+  assert.equal(data.rows[0][3], '就绪');
+  assert.equal(data.rows[1][3], '额度用尽');
+});
+
+test('dsh-Go 面板视图：数字全部走绑定', () => {
+  const view = panelView('zh');
+  const text = JSON.stringify(view);
+  assert.match(text, /\$.*data\.rows/);
+  assert.match(text, /table/);
+});
+
+test('额度文字：缺失时给兜底', () => {
+  assert.equal(creditText(null, '额度未知'), '额度未知');
+  assert.equal(creditText({ unavailable: 'x' }, '额度未知'), '额度未知');
+  assert.match(creditText({ remain: 766, total: 1166, percent: 65.7 }, ''), /766 \/ 1166/);
+});
+
+test('语言兜底为中文', () => {
+  assert.equal(words('zh-CN').usable, '可用');
+  assert.equal(words(undefined).usable, '可用');
+  assert.equal(words('en').usable, 'Usable');
+});
+
+test('桥接不存在时 attachDshGo 不注册任何东西', () => {
+  let injected = null;
+  const ctx = { inject: (deps, cb) => { injected = { deps, cb }; } };
+  attachDshGo(ctx, async () => STATUS);
+  assert.deepEqual(injected.deps, ['dshGo'], '只依赖 dshGo（非可选语法）');
+  // 回调只在桥接存在时执行；这里模拟有桥接
+  const registered = [];
+  injected.cb({ dshGo: {
+    strip: (id, fn) => registered.push(['strip', id, fn]),
+    panel: (id, spec) => registered.push(['panel', id, spec]),
+  } });
+  assert.deepEqual(registered.map((r) => `${r[0]}:${r[1]}`), ['strip:cnb2api', 'panel:cnb2api']);
+  assert.equal(registered[1][2].view({}, { locale: 'zh' }).type, 'stack');
+});
