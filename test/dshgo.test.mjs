@@ -23,9 +23,11 @@ test('dsh-Go 面板数据：账号行含额度/核时/状态', () => {
   assert.equal(data.monthEndText, '21 天');
   assert.match(data.gatewayText, /41729/);
   assert.equal(data.rows.length, 2);
-  assert.equal(data.rows[0][0], 'alice | acme/gw');
-  assert.equal(data.rows[0][3], '就绪');
-  assert.equal(data.rows[1][3], '额度用尽');
+  assert.equal(data.rows[0][0], 'alice | acm…');
+  assert.equal(data.rows[0].length, 3);
+  assert.equal(data.rows[0][1], '400/1166·66%');
+  assert.equal(data.rows[0][2], '28/40');
+  assert.equal(data.rows[1][2], '额度未知');
 });
 
 test('dsh-Go 面板视图：数字全部走绑定', () => {
@@ -38,7 +40,7 @@ test('dsh-Go 面板视图：数字全部走绑定', () => {
 test('额度文字：缺失时给兜底', () => {
   assert.equal(creditText(null, '额度未知'), '额度未知');
   assert.equal(creditText({ unavailable: 'x' }, '额度未知'), '额度未知');
-  assert.match(creditText({ remain: 766, total: 1166, percent: 65.7 }, ''), /766 \/ 1166/);
+  assert.equal(creditText({ remain: 766, total: 1166, consumed: 400, percent: 34.3 }, ''), '400/1166·34%');
 });
 
 test('语言兜底为中文', () => {
@@ -130,10 +132,10 @@ test('面板表格的每一列标题都是字符串（防止 state 之类键重�
 });
 
 test('状态词映射与列标题分开（w.states 是对象、w.stateLabel 是字符串）', () => {
-  const view = panelView('zh');
-  const tb = (view.children || []).find((c) => c.type === 'table');
-  assert.equal(tb.columns[3], '状态');
-  assert.equal(panelData({ accounts: [{ label: 'a', state: 'ready', usable: true }] }, 'zh').rows[0][3], '就绪');
+  const w = words('zh');
+  assert.equal(typeof w.states, 'object');
+  assert.equal(w.states.ready, '就绪');
+  assert.equal(typeof w.stateLabel, 'string');
 });
 
 test('状态条按码点截断：超长必截断、不切代理对', () => {
