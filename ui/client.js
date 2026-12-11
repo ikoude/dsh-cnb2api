@@ -282,6 +282,10 @@ window.__ModuleLoader__.load({
         modelsBad: '模型清单不能为空',
         autoPublish: '自动接入「设置 → 模型」',
         autoPublishHint: '打开后把固定基址和密钥写进官方供应商，不用手填；关闭则自己填',
+        modelVision: '模型支持图片',
+        modelVisionHint: '写入供应商时给模型勾选「支持图片」',
+        modelReasoning: '模型支持思考强度',
+        modelReasoningHint: '写入供应商时启用「思考强度」',
         portBad: '端口填 0（自动分配）或 1024–65535',
         autoStart: '工作区停止后自动启动',
         autoStartHint: '额度用尽时不会启动；额度恢复后自动接上',
@@ -541,6 +545,10 @@ window.__ModuleLoader__.load({
         modelsBad: 'The model list cannot be empty',
         autoPublish: 'Publish to Settings → Models',
         autoPublishHint: 'Writes the fixed base URL and key into the official provider so you need not type them',
+        modelVision: 'Models support images',
+        modelVisionHint: 'Tick "image input" on the published models',
+        modelReasoning: 'Models support reasoning',
+        modelReasoningHint: 'Enable "reasoning effort" on the published models',
         portBad: 'Use 0 (auto) or 1024–65535',
         autoStart: 'Restart a stopped workspace automatically',
         autoStartHint: 'Skipped while credits are used up; resumes when they return',
@@ -730,6 +738,20 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
 .cnb2api-drag-handle { cursor: move; color: var(--dsw-alias-label-quaternary); margin-right: 2px; user-select: none; font-size: 13px; }
 .cnb2api-accounts-toggle { white-space: nowrap; flex: none; align-self: flex-start; width: auto; margin: 6px 0; }
 .cnb2api-orb-summary { font-size: 12px; color: var(--dsw-alias-label-secondary); margin: 0 0 2px; }
+/* 窄屏（手机网页版 / dsh-Go 网页模式）：标签与输入改纵向堆叠，避免固定宽度输入把行撑破。 */
+@media (max-width: 560px) {
+  .cnb2api-setting { flex-direction: column; align-items: stretch; gap: 6px; }
+  .cnb2api-setting > .cnb2api-setting-main { width: 100%; }
+  .cnb2api-input-wide, .cnb2api-input-host, .cnb2api-input-num,
+  .cnb2api-keyrow .cnb2api-input, .cnb2api-input-block { width: 100%; max-width: none; }
+  .cnb2api-keyrow { width: 100%; }
+  .cnb2api-gwrow { flex-wrap: wrap; }
+  .cnb2api-gwlabel { width: auto; }
+  .cnb2api-head { flex-wrap: wrap; row-gap: 6px; }
+  .cnb2api-scope-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .cnb2api-scope-desc { grid-column: 1 / -1; }
+}
+
 .cnb2api-scopes {
   margin: 8px 0; border: 1px solid var(--dsw-alias-border-l3); border-radius: 6px; overflow: hidden;
 }
@@ -1544,7 +1566,8 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
     function toAccounts(rows) {
       return rows.map((row) => {
         // 注意不要把界面用的 _id 写进配置
-        const account = { token: row.token.trim(), repo: row.repo.trim(), proxyKey: row.proxyKey.trim() };
+        // repo 放第一位：dsh-Go 的对象列表用第一个非空字符串当条目标题（避免显示成 token）
+        const account = { repo: row.repo.trim(), token: row.token.trim(), proxyKey: row.proxyKey.trim() };
         if (row.branch.trim()) account.branch = row.branch.trim();
         const port = Number(row.port);
         if (Number.isFinite(port) && port > 0) account.port = port;
@@ -1577,6 +1600,8 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
         gatewayPort: String(numOr(value.gatewayPort, 41729)),
         gatewayKey: String(value.gatewayKey || ''),
         autoPublish: value.autoPublish !== false,
+        modelVision: value.modelVision !== false,
+        modelReasoning: value.modelReasoning !== false,
         lowCreditPercent: String(numOr(value.lowCreditPercent, 5)),
         lowCreditMessage: String(value.lowCreditMessage || ''),
         models: value.models == null ? 'deepseek-v4.1-flash' : String(value.models),
@@ -1603,6 +1628,8 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
         gatewayPort: numOr(g.gatewayPort, 41729),
         gatewayKey: String(g.gatewayKey || ''),
         autoPublish: g.autoPublish !== false,
+        modelVision: g.modelVision !== false,
+        modelReasoning: g.modelReasoning !== false,
         lowCreditPercent: numOr(g.lowCreditPercent, 5),
         lowCreditMessage: String(g.lowCreditMessage || ''),
         models: (g.models == null ? 'deepseek-v4.1-flash' : String(g.models)).trim(),
@@ -2228,6 +2255,8 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
             { op: 'set', path: ['gatewayPort'], value: numOr(general.gatewayPort, 41729) },
             { op: 'set', path: ['gatewayKey'], value: String(general.gatewayKey || '') },
             { op: 'set', path: ['autoPublish'], value: general.autoPublish !== false },
+            { op: 'set', path: ['modelVision'], value: general.modelVision !== false },
+            { op: 'set', path: ['modelReasoning'], value: general.modelReasoning !== false },
             { op: 'set', path: ['lowCreditPercent'], value: numOr(general.lowCreditPercent, 5) },
             { op: 'set', path: ['lowCreditMessage'], value: String(general.lowCreditMessage || '') },
             { op: 'set', path: ['models'], value: String(general.models || '').trim() },
@@ -2915,6 +2944,44 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
               disabled: !writable,
               onChange: (event) => {
                 setGeneral((prev) => ({ ...prev, autoPublish: event.target.checked }));
+                setDirty(true);
+                setNote(null);
+              },
+            })),
+
+          h('div', { className: 'cnb2api-setting' },
+            h('div', { className: 'cnb2api-setting-main' },
+              h('label', { className: 'cnb2api-setting-label', htmlFor: 'cnb2api-modelvision' }, t.form.modelVision),
+              h('span', { className: 'cnb2api-hint' }, t.form.modelVisionHint),
+            ),
+            h('input', {
+              id: 'cnb2api-modelvision',
+              type: 'checkbox',
+              className: 'cnb2api-switch',
+              role: 'switch',
+              checked: general.modelVision !== false,
+              disabled: !writable,
+              onChange: (event) => {
+                setGeneral((prev) => ({ ...prev, modelVision: event.target.checked }));
+                setDirty(true);
+                setNote(null);
+              },
+            })),
+
+          h('div', { className: 'cnb2api-setting' },
+            h('div', { className: 'cnb2api-setting-main' },
+              h('label', { className: 'cnb2api-setting-label', htmlFor: 'cnb2api-modelreasoning' }, t.form.modelReasoning),
+              h('span', { className: 'cnb2api-hint' }, t.form.modelReasoningHint),
+            ),
+            h('input', {
+              id: 'cnb2api-modelreasoning',
+              type: 'checkbox',
+              className: 'cnb2api-switch',
+              role: 'switch',
+              checked: general.modelReasoning !== false,
+              disabled: !writable,
+              onChange: (event) => {
+                setGeneral((prev) => ({ ...prev, modelReasoning: event.target.checked }));
                 setDirty(true);
                 setNote(null);
               },
@@ -3641,13 +3708,19 @@ select.cnb2api-input:disabled { cursor: not-allowed; color: var(--dsw-alias-labe
         // switch so it can be turned back on from the plugin page.
         // apply() 里不能调 hook（它不在任何组件的渲染期里）。订阅与状态都放进
         // Orb 内部，这里只给一个「点开后去哪」的回调。
-        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-          name: 'shell.overlay',
-          id: 'cnb2api-orb',
-          order: 20,
-        }, () => h(Orb, {
-          onOpen: () => openPluginDetail(),
-        })));
+        // 悬浮球只在**桌面 DSH** 注册。
+        // dsh-go 里它在窄屏/岛上会被裁切、遮挡、难以点按（网页版也一样），
+        // 而 dsh-go 已有原生「状态条 / 面板」，网页版也有插件页顶部的状态面板，
+        // 足够查看额度，所以 dsh-go 里不再显示悬浮球。
+        if (!hvIsDshGo()) {
+          ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+            name: 'shell.overlay',
+            id: 'cnb2api-orb',
+            order: 20,
+          }, () => h(Orb, {
+            onOpen: () => openPluginDetail(),
+          })));
+        }
 
         // 配置只有一个入口：**插件详情页**（plugins.bundle.config，key = 包名）。
         //

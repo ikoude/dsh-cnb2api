@@ -13,6 +13,7 @@ import {
   settle,
   settleQuota,
   toNumber,
+  remainPercentOf,
 } from '../lib/quota.mjs';
 
 test('数值解析兼容器件包装与缺失', () => {
@@ -271,4 +272,12 @@ test('formatAmount：非有限值回退空串（不显示 NaN/Infinity）', () =
   assert.equal(formatAmount(Infinity), '');
   assert.equal(formatAmount(NaN), '');
   assert.equal(formatAmount(12.34), '12.3');
+});
+
+test('remainPercentOf：无 total 返回 null、负数归零、字符串转数', () => {
+  assert.equal(remainPercentOf(null), null);
+  assert.equal(remainPercentOf({ remain: 5, total: 0 }), null);
+  assert.equal(remainPercentOf({ remain: -1, total: 10 }), 0);
+  assert.equal(remainPercentOf({ remain: '5', total: '10' }), 50);
+  assert.equal(remainPercentOf({ remain: 5, total: 10 }), 50);
 });

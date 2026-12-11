@@ -160,3 +160,29 @@ test('每个配置项的中文说明都能推导出中文标题（dsh-Go 设置�
   }
   assert.deepEqual(bad, [], '这些字段标题会回退成英文 key');
 });
+
+test('账号字段 repo 在最前（dsh-Go 对象列表用首个非空字符串作条目标题，避免显示成令牌）', async () => {
+  const { Config } = await import('../lib/index.mjs');
+  const j = Config.toJSON();
+  const dict = j.refs[j.uid].dict;
+  const item = j.refs[j.refs[dict.accounts].inner];
+  assert.equal(Object.keys(item.dict)[0], 'repo', '账号对象第一字段应是 repo');
+});
+
+test('发布模型：默认声明图片输入与思考强度（可用开关关闭）', async () => {
+  const { routeProfile } = await import('../lib/publish.mjs');
+  const on = routeProfile({ baseURL: 'http://x/v1', models: ['m1'], vision: true, reasoning: true });
+  assert.deepEqual(on.models[0].input, ['text', 'image']);
+  assert.deepEqual(on.models[0].reasoningEfforts, { low: 'low', medium: 'medium', high: 'high' });
+  const off = routeProfile({ baseURL: 'http://x/v1', models: ['m1'] });
+  assert.equal('input' in off.models[0], false, '关掉时不声明图片输入');
+  assert.equal('reasoningEfforts' in off.models[0], false, '关掉时不声明思考强度');
+});
+
+test('Config 暴露 modelVision / modelReasoning，默认开启', async () => {
+  const { Config } = await import('../lib/index.mjs');
+  const c = Config({});
+  const u = (v) => (v && typeof v.get === 'function' ? v.get() : v);
+  assert.equal(u(c.modelVision), true);
+  assert.equal(u(c.modelReasoning), true);
+});

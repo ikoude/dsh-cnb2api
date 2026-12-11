@@ -236,3 +236,14 @@ test('定时备份设置入备份，但备份口令不写入备份（避免泄�
   assert.equal(s.autoBackupEveryHours, 24);
   assert.ok(!('backupPassword' in s), '备份口令不得写进备份文件');
 });
+
+test('备份保留模型能力开关，且以布尔值往返（不被丢弃或字符串化）', () => {
+  const doc = buildBackup({ scope: SCOPE.settings, settings: { modelVision: false, modelReasoning: true, models: 'x' } });
+  assert.equal(doc.data.settings.modelVision, false, 'modelVision 应进备份且为布尔 false');
+  assert.equal(doc.data.settings.modelReasoning, true, 'modelReasoning 应进备份且为布尔 true');
+  const parsed = parseBackup(JSON.stringify(doc));
+  assert.equal(parsed.settings.modelVision, false);
+  assert.equal(parsed.settings.modelReasoning, true);
+  // 若被字符串化为 "false"，readSettings 的 !==false 判定会误当 true —— 这里必须是布尔
+  assert.equal(typeof parsed.settings.modelVision, 'boolean');
+});

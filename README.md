@@ -100,6 +100,8 @@ CNB 工作区的网关地址在每次重启后会变化，工作区被平台停�
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `models` | `deepseek-v4.1-flash` | 模型清单（逗号分隔），写入供应商供选择 |
+| `modelVision` | `true` | 写入供应商时给模型声明「支持图片」（设置页可关） |
+| `modelReasoning` | `true` | 写入供应商时给模型启用「思考强度」（设置页可关） |
 | `checkSeconds` | 120（最少 30） | 巡检间隔 |
 | `autoStart` | `true` | 工作区停止后是否自动启动 |
 | `branch` | `main` | 启动使用的分支（仅 `cordis.patch.yml` 全局默认，表单里只有账号级覆盖） |

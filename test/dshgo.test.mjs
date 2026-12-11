@@ -11,10 +11,10 @@ const STATUS = {
   ],
 };
 
-test('dsh-Go 状态条：可用数 + 距月末', () => {
-  assert.equal(stripData(STATUS, 'zh-CN').text, '1/2 可用 · 距月末 21 天');
-  assert.equal(stripData(STATUS, 'en-US').text, '1/2 usable · 21 d left');
-  assert.equal(stripData({ accounts: [] }, 'zh').text, '0/0 可用');
+test('dsh-Go 状态条：可用数 + 汇总额度（剩余/已用）', () => {
+  assert.equal(stripData(STATUS, 'zh-CN').text, '可用 1/2 · 900/1666 cr');
+  assert.equal(stripData(STATUS, 'en-US').text, '1/2 · 900/1666 cr');
+  assert.equal(stripData({ accounts: [] }, 'zh').text, '可用 0/0');
 });
 
 test('dsh-Go 面板数据：账号行含额度/核时/状态', () => {
@@ -90,7 +90,7 @@ test('清单 id 与宿主注册 id 一致且不重名（dsh-Go 要求）', async
 test('可用数只认显式 usable===true（字段缺失不算可用）', () => {
   const status = { accounts: [{ label: 'a', usable: true }, { label: 'b', usable: false }, { label: 'c' }] };
   assert.equal(panelData(status, 'zh').usableText, '1 / 3');
-  assert.equal(stripData(status, 'zh').text, '1/3 可用');
+  assert.equal(stripData(status, 'zh').text, '可用 1/3');
 });
 
 test('状态条不超过 24 字（超出主动截断）', () => {
